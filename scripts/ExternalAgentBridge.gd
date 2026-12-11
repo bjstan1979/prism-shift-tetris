@@ -121,16 +121,19 @@ func request_decision(obs: Dictionary) -> bool:
 	_stdio.store_line(line)
 	_stdio.flush()
 
+	var pipe := _stdio
+	var start_ms := Time.get_ticks_msec()
+
 	_mutex.lock()
 	_state = State.THINKING
-	_request_start_msec = Time.get_ticks_msec()
+	_request_start_msec = start_ms
 	_response_dict = {}
 	_response_error = ""
 	_response_elapsed_ms = 0.0
 	_mutex.unlock()
 
 	_thread = Thread.new()
-	var err := _thread.start(Callable(self, "_worker_read_line"))
+	var err := _thread.start(Callable(self, "_worker_read_line").bind(pipe, start_ms))
 	if err != OK:
 		_mutex.lock()
 		_state = State.ERROR
@@ -142,11 +145,10 @@ func request_decision(obs: Dictionary) -> bool:
 	return true
 
 
-func _worker_read_line() -> void:
-	var start_ms := _request_start_msec
+func _worker_read_line(pipe: FileAccess, start_ms: int) -> void:
 	var raw := ""
-	if _stdio != null:
-		raw = _stdio.get_line()
+	if pipe != null:
+		raw = pipe.get_line()
 	var elapsed := float(Time.get_ticks_msec() - start_ms)
 
 	if raw.strip_edges() == "":
@@ -226,11 +228,13 @@ func _join_thread_if_finished() -> void:
 func close() -> void:
 	if _pid > 0:
 		if OS.is_process_running(_pid):
+			if OS.get_name() in ["Linux", "macOS", "FreeBSD"]:
+				OS.execute("pkill", ["-KILL", "-P", str(_pid)])
 			OS.kill(_pid)
 		_pid = -1
+	_join_thread_if_finished()
 	_stdio = null
 	_stderr = null
-	_join_thread_if_finished()
 	_mutex.lock()
 	_state = State.IDLE
 	_mutex.unlock()
