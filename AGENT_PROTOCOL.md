@@ -64,7 +64,7 @@ Prism Shift (10x20 Classic Gravity Arena, BO5 Multi-Seed Series) supports two ki
 }
 ```
 
-- `grid` is a `20 x 10` matrix (`y=0` top, `y=19` bottom): `0` = empty, `1..4` = Solar/Frost/Pulse/Verdant, `5` = neutral Garbage (cleared by full lines or adjacent 4+ resonance), `11..14` = element + Catalyst (`★`).
+- `grid` is a `20 x 10` matrix (`y=0` top, `y=19` bottom): `0` = empty, `1..4` = Solar/Frost/Pulse/Verdant, `5` = neutral Garbage (cleared by full lines or adjacent 4+ resonance), `6` = indestructible Bedrock (rises symmetrically from the bottom during Hurry Up endgame), `11..14` = element + Catalyst (`★`).
 
 ## Action Format (Agent -> Engine, 1 JSON line)
 

@@ -57,7 +57,7 @@ def find_and_clear(grid, w, h):
     res_groups = 0
 
     for y in range(h):
-        if all(grid[y][x] != 0 for x in range(w)):
+        if all(grid[y][x] != 0 and grid[y][x] != 6 for x in range(w)):
             lines += 1
             for x in range(w):
                 to_clear.add((x, y))
@@ -71,7 +71,7 @@ def find_and_clear(grid, w, h):
             if v == 0 or visited[y][x]:
                 continue
             elem = v - 10 if v > 10 else v
-            if elem == 5:
+            if elem == 5 or elem == 6:
                 visited[y][x] = True
                 continue
             q = deque([(x, y)])

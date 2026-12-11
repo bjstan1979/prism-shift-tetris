@@ -14,6 +14,7 @@ enum Element {
 	PULSE = 3,
 	VERDANT = 4,
 	GARBAGE = 5,
+	BEDROCK = 6,
 }
 
 enum GravityDir {
@@ -43,6 +44,7 @@ const ELEMENT_NAMES: Dictionary = {
 	Element.PULSE: "Pulse",
 	Element.VERDANT: "Verdant",
 	Element.GARBAGE: "Garbage",
+	Element.BEDROCK: "Bedrock",
 }
 
 const ELEMENT_COLORS: Dictionary = {
@@ -51,6 +53,7 @@ const ELEMENT_COLORS: Dictionary = {
 	Element.PULSE: Color(0.98, 0.28, 0.56),
 	Element.VERDANT: Color(0.28, 0.88, 0.52),
 	Element.GARBAGE: Color(0.44, 0.48, 0.56),
+	Element.BEDROCK: Color(0.22, 0.23, 0.28),
 }
 
 const ELEMENT_BORDER_COLORS: Dictionary = {
@@ -59,6 +62,7 @@ const ELEMENT_BORDER_COLORS: Dictionary = {
 	Element.PULSE: Color(1.0, 0.68, 0.82),
 	Element.VERDANT: Color(0.68, 1.0, 0.80),
 	Element.GARBAGE: Color(0.66, 0.70, 0.78),
+	Element.BEDROCK: Color(0.42, 0.44, 0.52),
 }
 
 # Chimera polyominoes: each entry defines local Vector2i offsets around (0, 0).

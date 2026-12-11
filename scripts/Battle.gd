@@ -1,7 +1,7 @@
 extends Control
 
 const BASE_FALL_INTERVAL: float = 0.72
-const MIN_FALL_INTERVAL: float = 0.16
+const MIN_FALL_INTERVAL: float = 0.08
 const BASE_AI_STEP_INTERVAL: float = 0.065
 
 @onready var audio: AudioSynth = $AudioSynth
@@ -56,6 +56,7 @@ var left_ai_timer: float = 0.0
 var right_ai_timer: float = 0.0
 
 var match_elapsed: float = 0.0
+var sim_elapsed: float = 0.0
 var speed_levels: Array[float] = [1.0, 2.0, 4.0]
 var speed_idx: int = 1
 var is_paused: bool = false
@@ -207,6 +208,10 @@ func _process(delta: float) -> void:
 
 	var sim_delta := delta * speed_levels[speed_idx]
 	match_elapsed += delta
+	sim_elapsed += sim_delta
+
+	left_board.update_difficulty(sim_elapsed)
+	right_board.update_difficulty(sim_elapsed)
 
 	_step_side(left_board, right_board, left_agent, true, sim_delta)
 	_step_side(right_board, left_board, right_agent, false, sim_delta)
@@ -222,7 +227,10 @@ func _step_side(board: BattleBoard, opp_board: BattleBoard, agent: BattleAgent, 
 	if board.is_game_over or board.active_piece.is_empty():
 		return
 
-	var interval := maxf(MIN_FALL_INTERVAL, BASE_FALL_INTERVAL - float(board.level - 1) * 0.045)
+	var interval := maxf(
+		MIN_FALL_INTERVAL,
+		BASE_FALL_INTERVAL - float(board.level - 1) * 0.045 - float(board.difficulty_tier) * 0.06
+	)
 	if is_left:
 		left_fall_timer += sim_delta
 		if left_fall_timer >= interval:
@@ -454,6 +462,7 @@ func _start_single_game() -> void:
 	left_ai_timer = 0.0
 	right_ai_timer = 0.0
 	match_elapsed = 0.0
+	sim_elapsed = 0.0
 	is_paused = false
 	is_match_over = false
 	overlay_panel.visible = false
@@ -511,7 +520,12 @@ func _sync_ui() -> void:
 
 	var mins := int(match_elapsed) / 60
 	var secs := int(match_elapsed) % 60
-	timer_label.text = "%02d:%02d" % [mins, secs]
+	if left_board.bedrock_rows > 0:
+		timer_label.text = "%02d:%02d  •  x%.1f  BEDROCK %d" % [mins, secs, left_board.attack_multiplier, left_board.bedrock_rows]
+	elif left_board.difficulty_tier > 0:
+		timer_label.text = "%02d:%02d  •  OVERDRIVE x%.1f" % [mins, secs, left_board.attack_multiplier]
+	else:
+		timer_label.text = "%02d:%02d" % [mins, secs]
 
 
 func _sync_board_view(board: BattleBoard, view: BoardView, next_prev: PiecePreview, hold_prev: PiecePreview) -> void:
@@ -615,6 +629,9 @@ func _build_single_game_report(winner_text: String, game_number: int) -> Diction
 		"seed": current_seed,
 		"winner": winner_text,
 		"duration_seconds": snappedf(match_elapsed, 0.01),
+		"sim_seconds": snappedf(sim_elapsed, 0.01),
+		"difficulty_tier": left_board.difficulty_tier,
+		"bedrock_rows": left_board.bedrock_rows,
 		"summary": "Game %d (seed %d): %s. %s score=%d clears=%d chains=%d atk=%d recv=%d cnt=%d holes=%d max_h=%d | %s score=%d clears=%d chains=%d atk=%d recv=%d cnt=%d holes=%d max_h=%d" % [
 			game_number, current_seed, winner_text, ln,
 			a["score"], a["lines_cleared"], a["best_chain"], a["attacks_sent"], a["garbage_received_total"], a["garbage_canceled_total"], a["holes"], a["max_height"],

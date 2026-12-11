@@ -2,11 +2,15 @@ class_name BattleBoard
 extends RefCounted
 
 const NEXT_QUEUE_SIZE: int = 3
-const OVERDRIVE_START_PIECES: int = 60
-const OVERDRIVE_STEP_PIECES: int = 30
-const SUDDEN_DEATH_START_PIECES: int = 100
-const SUDDEN_DEATH_INTERVAL: int = 3
-const SUDDEN_DEATH_STEP_PIECES: int = 30
+# Progressive time-based difficulty curve (driven by deterministic sim_elapsed seconds):
+const OVERDRIVE_START_SIM_SEC: float = 30.0
+const OVERDRIVE_STEP_SIM_SEC: float = 20.0
+const OVERDRIVE_STEP_MULT: float = 0.35
+const OVERDRIVE_MAX_MULT: float = 4.0
+const BEDROCK_START_SIM_SEC: float = 60.0
+const BEDROCK_INTERVAL_SIM_SEC: float = 8.0
+const BASE_MAX_GARBAGE_PER_LOCK: int = 4
+const CAP_MAX_GARBAGE_PER_LOCK: int = 10
 
 var grid: Array = []
 var active_piece: Dictionary = {}
@@ -30,6 +34,11 @@ var pending_garbage: int = 0
 var garbage_received_total: int = 0
 var garbage_canceled_total: int = 0
 var nova_activations: int = 0
+var sim_elapsed: float = 0.0
+var difficulty_tier: int = 0
+var attack_multiplier: float = 1.0
+var bedrock_rows: int = 0
+var max_garbage_per_lock: int = BASE_MAX_GARBAGE_PER_LOCK
 
 var is_game_over: bool = false
 var status_text: String = "READY"
@@ -62,6 +71,11 @@ func reset(seed_value: int) -> void:
 	garbage_received_total = 0
 	garbage_canceled_total = 0
 	nova_activations = 0
+	sim_elapsed = 0.0
+	difficulty_tier = 0
+	attack_multiplier = 1.0
+	bedrock_rows = 0
+	max_garbage_per_lock = BASE_MAX_GARBAGE_PER_LOCK
 	is_game_over = false
 	status_text = "PLAYING"
 	status_color = Color(0.55, 0.90, 1.0)
@@ -238,13 +252,64 @@ func hard_drop() -> void:
 	_lock_active_piece()
 
 
+func update_difficulty(new_sim_elapsed: float) -> void:
+	if is_game_over:
+		return
+	sim_elapsed = maxf(0.0, new_sim_elapsed)
+	if sim_elapsed >= OVERDRIVE_START_SIM_SEC:
+		var new_tier := 1 + int((sim_elapsed - OVERDRIVE_START_SIM_SEC) / OVERDRIVE_STEP_SIM_SEC)
+		if new_tier != difficulty_tier:
+			difficulty_tier = new_tier
+			attack_multiplier = minf(OVERDRIVE_MAX_MULT, 1.0 + float(difficulty_tier) * OVERDRIVE_STEP_MULT)
+			max_garbage_per_lock = mini(CAP_MAX_GARBAGE_PER_LOCK, BASE_MAX_GARBAGE_PER_LOCK + difficulty_tier)
+			events.append({
+				"type": "popup",
+				"pos": Vector2(5.0, 4.0),
+				"text": "OVERDRIVE x%.2f!" % attack_multiplier,
+				"color": Color(1.0, 0.72, 0.25),
+			})
+	if sim_elapsed >= BEDROCK_START_SIM_SEC:
+		var target_bedrock := mini(
+			GameData.GRID_HEIGHT - 1,
+			1 + int((sim_elapsed - BEDROCK_START_SIM_SEC) / BEDROCK_INTERVAL_SIM_SEC)
+		)
+		while bedrock_rows < target_bedrock and not is_game_over:
+			push_bedrock_row()
+
+
+func push_bedrock_row() -> void:
+	if is_game_over:
+		return
+	var topped_out := false
+	for x in range(GameData.GRID_WIDTH):
+		if grid[0][x] != null:
+			topped_out = true
+			break
+	for y in range(1, GameData.GRID_HEIGHT):
+		for x in range(GameData.GRID_WIDTH):
+			grid[y - 1][x] = grid[y][x]
+	var bottom_y := GameData.GRID_HEIGHT - 1
+	for x in range(GameData.GRID_WIDTH):
+		grid[bottom_y][x] = {"element": GameData.Element.BEDROCK, "catalyst": false}
+	bedrock_rows += 1
+	if not active_piece.is_empty() and not is_piece_valid(active_piece, active_piece["pos"]):
+		var lifted: Vector2i = active_piece["pos"] + Vector2i(0, -1)
+		if is_piece_valid(active_piece, lifted):
+			active_piece["pos"] = lifted
+		else:
+			topped_out = true
+	status_text = "HURRY UP! BEDROCK %d" % bedrock_rows
+	status_color = Color(1.0, 0.45, 0.30)
+	events.append({"type": "shake", "strength": 6.0, "duration": 0.16})
+	events.append({"type": "popup", "pos": Vector2(5.0, 12.0), "text": "BEDROCK +%d!" % bedrock_rows, "color": Color(1.0, 0.48, 0.30)})
+	if topped_out:
+		_trigger_game_over()
+
+
 func _emit_attack_with_cancellation(raw_attack: int) -> void:
 	if raw_attack <= 0:
 		return
-	var scaled_attack := raw_attack
-	if pieces_spawned >= OVERDRIVE_START_PIECES:
-		var tier := 1 + int((pieces_spawned - OVERDRIVE_START_PIECES) / OVERDRIVE_STEP_PIECES)
-		scaled_attack = int(ceil(float(raw_attack) * (1.0 + float(tier) * 0.5)))
+	var scaled_attack := int(ceil(float(raw_attack) * attack_multiplier))
 	var net_attack := scaled_attack
 	if pending_garbage > 0:
 		var canceled := mini(net_attack, pending_garbage)
@@ -275,9 +340,6 @@ func _lock_active_piece() -> void:
 	cascade_grid(grid, GameData.GravityDir.DOWN)
 	var attack := _resolve_board_reactions()
 	_emit_attack_with_cancellation(attack)
-	if pieces_spawned >= SUDDEN_DEATH_START_PIECES and (pieces_spawned - SUDDEN_DEATH_START_PIECES) % SUDDEN_DEATH_INTERVAL == 0:
-		var sd_lines := 1 + int((pieces_spawned - SUDDEN_DEATH_START_PIECES) / SUDDEN_DEATH_STEP_PIECES)
-		queue_garbage(sd_lines)
 	if pending_garbage > 0:
 		_apply_pending_garbage()
 	if not is_game_over:
@@ -363,7 +425,7 @@ func activate_prism_nova() -> bool:
 	for y in range(GameData.GRID_HEIGHT):
 		for x in range(GameData.GRID_WIDTH):
 			var c = grid[y][x]
-			if c != null and int(c["element"]) != GameData.Element.GARBAGE:
+			if c != null and int(c["element"]) != GameData.Element.GARBAGE and int(c["element"]) != GameData.Element.BEDROCK:
 				var e: int = c["element"]
 				counts[e] = counts.get(e, 0) + 1
 
@@ -409,9 +471,14 @@ func queue_garbage(amount: int) -> void:
 
 
 func _apply_pending_garbage() -> void:
-	var count := mini(pending_garbage, 8)
+	var count := mini(pending_garbage, max_garbage_per_lock)
 	pending_garbage -= count
 	if count <= 0:
+		return
+
+	var insert_y := GameData.GRID_HEIGHT - 1 - bedrock_rows
+	if insert_y < 0:
+		_trigger_game_over()
 		return
 
 	var added := 0
@@ -422,18 +489,17 @@ func _apply_pending_garbage() -> void:
 			if grid[0][x] != null:
 				topped_out = true
 				break
-		# Shift existing rows up by 1
-		for y in range(1, GameData.GRID_HEIGHT):
+		# Shift playable rows above bedrock up by 1
+		for y in range(1, insert_y + 1):
 			for x in range(GameData.GRID_WIDTH):
 				grid[y - 1][x] = grid[y][x]
-		# Fill bottom row except 1 random gap with neutral garbage blocks
+		# Fill row directly above bedrock except 1 random gap with neutral garbage blocks
 		var gap := _rng.randi() % GameData.GRID_WIDTH
-		var bottom_y := GameData.GRID_HEIGHT - 1
 		for x in range(GameData.GRID_WIDTH):
 			if x == gap:
-				grid[bottom_y][x] = null
+				grid[insert_y][x] = null
 			else:
-				grid[bottom_y][x] = {"element": GameData.Element.GARBAGE, "catalyst": false}
+				grid[insert_y][x] = {"element": GameData.Element.GARBAGE, "catalyst": false}
 		added += 1
 
 	if added > 0:
@@ -565,11 +631,11 @@ static func find_clears(g: Array, _gdir: int = GameData.GravityDir.DOWN) -> Dict
 	var line_count := 0
 	var resonance_groups := 0
 
-	# Track A: Full horizontal rows
+	# Track A: Full horizontal rows (rows containing indestructible BEDROCK cannot be cleared)
 	for y in range(GameData.GRID_HEIGHT):
 		var full := true
 		for x in range(GameData.GRID_WIDTH):
-			if g[y][x] == null:
+			if g[y][x] == null or int(g[y][x]["element"]) == GameData.Element.BEDROCK:
 				full = false
 				break
 		if full:
@@ -588,7 +654,7 @@ static func find_clears(g: Array, _gdir: int = GameData.GravityDir.DOWN) -> Dict
 			if g[y][x] == null or visited.has(start):
 				continue
 			var elem: int = g[y][x]["element"]
-			if elem == GameData.Element.GARBAGE:
+			if elem == GameData.Element.GARBAGE or elem == GameData.Element.BEDROCK:
 				visited[start] = true
 				continue
 			var group: Array[Vector2i] = []
