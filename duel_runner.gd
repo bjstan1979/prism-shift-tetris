@@ -44,7 +44,20 @@ func _init() -> void:
 			OS.set_environment("DUEL_KING", a.substr(10))
 		elif a.begins_with("DUEL_KING_FIGHTS="):
 			_king_target_fights = int(a.substr(17))
+		elif a.begins_with("DUEL_DEADLINE_MS="):
+			OS.set_environment("DUEL_DEADLINE_MS", a.substr(17))
+		elif a.begins_with("DUEL_TIMEOUT_SEC="):
+			OS.set_environment("DUEL_TIMEOUT_SEC", a.substr(17))
 	_king_mode = OS.get_environment("DUEL_KING") == "1"
+
+	var best_of := maxi(1, int(OS.get_environment("DUEL_BEST_OF")))
+	_deadline_ms = maxi(240000, best_of * 150000)
+	var dl_env := OS.get_environment("DUEL_DEADLINE_MS").strip_edges()
+	var to_env := OS.get_environment("DUEL_TIMEOUT_SEC").strip_edges()
+	if dl_env != "":
+		_deadline_ms = clampi(int(dl_env), 30000, 3600000)
+	elif to_env != "":
+		_deadline_ms = clampi(int(round(float(to_env) * 1000.0)), 30000, 3600000)
 
 	var packed: PackedScene = load("res://scenes/Battle.tscn")
 	if packed == null:
@@ -59,7 +72,8 @@ func _init() -> void:
 	# Defer speed change until the scene's @onready nodes exist.
 	_scene_root.call_deferred("set", "speed_idx", 2)
 	print("DUEL_RUNNER_START round=", round, " seed=", seed_val, " out=", out_dir,
-		" left=", OS.get_environment("DUEL_LEFT"), " right=", OS.get_environment("DUEL_RIGHT"))
+		" left=", OS.get_environment("DUEL_LEFT"), " right=", OS.get_environment("DUEL_RIGHT"),
+		" deadline_ms=", _deadline_ms)
 
 func _process(_delta: float) -> bool:
 	if _scene_root == null:
@@ -88,9 +102,12 @@ func _process(_delta: float) -> bool:
 			return true
 		return false
 	var over: bool = bool(_scene_root.get("is_series_over"))
-	if over or Time.get_ticks_msec() > _deadline_ms:
+	var timed_out := (not over) and (Time.get_ticks_msec() > _deadline_ms)
+	if over or timed_out:
+		if timed_out:
+			push_warning("DUEL_RUNNER_TIMEOUT deadline_ms=%d" % _deadline_ms)
 		var winner: String = str(_scene_root.get("match_status_label").text)
-		print("DUEL_RUNNER_END winner=", winner)
+		print("DUEL_RUNNER_END winner=", winner, " timed_out=", timed_out)
 		_copy_report_to_desktop()
 		quit(0)
 		return true
