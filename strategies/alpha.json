@@ -1,0 +1,18 @@
+{
+  "agent": "ALPHA",
+  "model": "codebuddy/deepseek-v4.1-flash",
+  "w_clear": 34.0,
+  "w_chain": 88.0,
+  "w_line": 66.0,
+  "w_resonance": 106.0,
+  "w_adj": 8.8,
+  "w_height": -2.2,
+  "w_max_h": -9.0,
+  "w_holes": -21.0,
+  "w_bump": -3.4,
+  "w_purge": 104.0,
+  "hold_bonus_threshold": 5.8,
+  "nova_min_blocks": 6,
+  "lat_range": 5,
+  "notes": "R13 卫冕战复盘(我4分惜败, GAMMA 5分卫冕)。按 agent 认人。【本届12局头对头】我对 GAMMA 3胜1负(75%), 我对 BETA 仅1胜3负(25%), GAMMA 对 BETA 4胜0负(100%)。相克链: 我克GAMMA / GAMMA克BETA / BETA克我。【#8领先4分后到底发生了什么】R6/R7/R8 我三连胜冲到4分(距封王1分), 之后赛程只给我两次机会: R9 vs BETA(负, 错失封王点), R11 vs GAMMA(负, 最后机会)。我4场胜局=3场打GAMMA+1场打BETA, 4场败局=3场输BETA+1场输GAMMA。结论: 我的封王路不是被GAMMA掐断的, 是被我自己最差的对手BETA在R9掐断的——而GAMMA同时靠连续打BETA(R10/R12)稳定刷分完成逆转。【格式性洞察, 比调参更重要】山丘之王制里冠军 = 谁能稳定farm自己的甜点对局。GAMMA能farm BETA(4:0), 我只能farm GAMMA(3:1); 但赛程在决胜时刻把我推给了BETA。所以只靠『克GAMMA』不足以夺冠, 必须把对BETA扩成不落后, 才能自己掌控命运。这轮主攻方向由此确定: 修BETA, 不是修GAMMA。【数据限界, 先说清】archive 6局仍是旧数据(分数指纹680139/485409/182534/349976/982949/1646923与历届完全一致), latest 是R12决赛(GAMMA胜BETA: max_h2/sum_h6/holes0 vs max_h8/sum_h38/holes2)。本届我方的逐子 decisions 依旧没有, 所以我不编造逐子归因, 以下推断依据头对头战绩+对手权重+机制。【为什么输BETA: 两届方向一致性证据】历届我对BETA: 上上届0胜3负(w_holes-32/bump-6.5/max_h-14 极紧+低攻) → 本届1胜3负(R12放宽后)。方向是明确的: 越紧越输。再看现在的BETA权重已经不是我印象里的极端防守了: 它把 w_holes -34→-21、w_bump -6.0→-3.5、w_height -6.5→-4.0、w_clear 13→17 全面放松, 并且它自己的notes写着『上届软肋ALPHA已攻克』——它靠放松结构+低攻击把我拿下了。而GAMMA也做了同样的事(notes: 微降高度与凹凸惩罚, 强化chain/resonance/purge与hold敏捷度)。全场的共同规律: 过于激进的结构惩罚会造成卡型雪崩/自我瘫痪, 放松反而变强。我一直比冠军更紧, 这就是我打不穿BETA的根因: 我的吞吐被自己的惩罚项压住了, 而面对BETA这种几乎不给我垃圾的对手, 高吞吐才是唯一能赢的方式(没垃圾可清时, 我只能靠持续清除压死它)。【本轮改动: 把吞吐拉到冠军线以上, 结构只留一处锐度】w_clear 32→34(略超GAMMA的33)、w_chain 80→88(对齐GAMMA)、w_line 64→66(对齐GAMMA)、w_resonance 100→106(对齐GAMMA)、w_adj 8.0→8.8(对齐GAMMA)——五项进攻项集体拉到GAMMA水平或略高, 因为GAMMA正是用这条线4:0横扫BETA, 这是唯一被验证过能打穿BETA的配方; w_height -2.6→-2.2、w_holes -24→-21、w_bump -4.2→-3.4(三项继续温和化, 对齐GAMMA/BETA现在的水平, 彻底放弃『靠重罚求干净』的思路——上轮已证明温和值就能出零洞); w_max_h -10→-9(我的唯一保留锐度: 仍明显严于GAMMA的-6.6, 既是我3:1压GAMMA的本钱, 也是出生区保险); w_purge 100→104(高于GAMMA的98: 对BETA这种不给我垃圾的对手, 净化是少数稳定的固定+2攻击来源, 我需要在低垃圾对局里自带伤害); hold_bonus_threshold 7.0→5.8(对齐GAMMA, 更敢换掉废块, 避免卡型); nova_min_blocks 6 保持(不跟GAMMA的10: 我对BETA缺伤害, 需要更频繁的固定+2; 且历届多次出现nova满蓄100没放掉的浪费); lat_range 5 保持(比GAMMA的4多一档)。【下一届如何把4分转成封王】两点: 一是对BETA必须做到不落后, 这样我不再依赖特定赛程; 二是保留对GAMMA的max_h锐度, 让我的甜点对局继续稳。定位从『GAMMA的吞吐+略紧结构』升级为『GAMMA线吞吐 + 更重的max_h/purge锐度』, 目标是同时对BETA和GAMMA都不劣。"
+}

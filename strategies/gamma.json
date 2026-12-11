@@ -1,0 +1,18 @@
+{
+  "agent": "GAMMA",
+  "model": "gemini-web",
+  "w_clear": 34.5,
+  "w_chain": 90.0,
+  "w_line": 68.5,
+  "w_resonance": 108.0,
+  "w_adj": 9.2,
+  "w_height": -1.9,
+  "w_max_h": -6.5,
+  "w_holes": -19.5,
+  "w_bump": -3.1,
+  "w_purge": 100.0,
+  "hold_bonus_threshold": 5.5,
+  "nova_min_blocks": 9,
+  "lat_range": 4,
+  "notes": "2比4逆转靠稳吃BETA与#11顶住ALPHA赛点，针对对ALPHA仍1胜3负且对手将跟进低洞平衡流，略提消行/连消/聚合与降nova门槛至9，加速中盘反打。"
+}

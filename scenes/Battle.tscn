@@ -1,0 +1,458 @@
+[gd_scene load_steps=5 format=3 uid="uid://prism_shift_battle"]
+
+[ext_resource type="Script" path="res://scripts/Battle.gd" id="1_battle"]
+[ext_resource type="Script" path="res://scripts/AudioSynth.gd" id="2_audio"]
+[ext_resource type="Script" path="res://scripts/BoardView.gd" id="3_board"]
+[ext_resource type="Script" path="res://scripts/PiecePreview.gd" id="4_preview"]
+
+[node name="Battle" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_battle")
+
+[node name="AudioSynth" type="Node" parent="."]
+script = ExtResource("2_audio")
+
+[node name="Background" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.055, 0.065, 0.105, 1)
+
+[node name="Margin" type="MarginContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 12
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 12
+
+[node name="MainVBox" type="VBoxContainer" parent="Margin"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="HeaderBar" type="HBoxContainer" parent="Margin/MainVBox"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="TitleLabel" type="Label" parent="Margin/MainVBox/HeaderBar"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 20
+text = "PRISM SHIFT  //  DUAL AGENT BATTLE"
+
+[node name="MatchStatusLabel" type="Label" parent="Margin/MainVBox/HeaderBar"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 16
+text = "LIVE BATTLE"
+
+[node name="TimerLabel" type="Label" parent="Margin/MainVBox/HeaderBar"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 18
+text = "00:00"
+
+[node name="SplitArea" type="HBoxContainer" parent="Margin/MainVBox"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 14
+alignment = 1
+
+[node name="LeftPanel" type="VBoxContainer" parent="Margin/MainVBox/SplitArea"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="LeftHeader" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel"]
+layout_mode = 2
+
+[node name="LeftNameLabel" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHeader"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(1, 0.76, 0.35, 1)
+theme_override_font_sizes/font_size = 16
+text = "AGENT ALPHA  (COMBO)"
+
+[node name="LeftStatusLabel" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHeader"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "PLAYING"
+horizontal_alignment = 2
+
+[node name="LeftBoardWrap" type="CenterContainer" parent="Margin/MainVBox/SplitArea/LeftPanel"]
+custom_minimum_size = Vector2(390, 512)
+layout_mode = 2
+
+[node name="LeftBoardView" type="Control" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftBoardWrap"]
+unique_name_in_owner = true
+layout_mode = 2
+script = ExtResource("3_board")
+
+[node name="LeftHudRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="LeftNextBox" type="VBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow"]
+layout_mode = 2
+
+[node name="LeftNextTitle" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftNextBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "NEXT"
+
+[node name="LeftNextPreview" type="Control" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftNextBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(130, 100)
+layout_mode = 2
+script = ExtResource("4_preview")
+
+[node name="LeftHoldBox" type="VBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow"]
+layout_mode = 2
+
+[node name="LeftHoldTitle" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftHoldBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "HOLD"
+
+[node name="LeftHoldPreview" type="Control" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftHoldBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(130, 100)
+layout_mode = 2
+script = ExtResource("4_preview")
+
+[node name="LeftStats" type="VBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 3
+
+[node name="LeftScoreRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats"]
+layout_mode = 2
+
+[node name="LeftScoreCap" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftScoreRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "SCORE"
+
+[node name="LeftScoreLabel" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftScoreRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 16
+text = "0"
+
+[node name="LeftLevelRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats"]
+layout_mode = 2
+
+[node name="LeftLevelCap" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftLevelRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "LEVEL"
+
+[node name="LeftLevelLabel" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftLevelRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+text = "1"
+
+[node name="LeftChainRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats"]
+layout_mode = 2
+
+[node name="LeftChainCap" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftChainRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "CHAIN"
+
+[node name="LeftChainLabel" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftChainRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+text = "x0"
+
+[node name="LeftGravityRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats"]
+layout_mode = 2
+
+[node name="LeftGravityCap" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftGravityRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "GARB"
+
+[node name="LeftGravityLabel" type="Label" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats/LeftGravityRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "0"
+
+[node name="LeftNovaBar" type="ProgressBar" parent="Margin/MainVBox/SplitArea/LeftPanel/LeftHudRow/LeftStats"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+show_percentage = false
+
+[node name="CenterCol" type="VBoxContainer" parent="Margin/MainVBox/SplitArea"]
+custom_minimum_size = Vector2(210, 0)
+layout_mode = 2
+theme_override_constants/separation = 12
+alignment = 1
+
+[node name="VSLabel" type="Label" parent="Margin/MainVBox/SplitArea/CenterCol"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.55, 0.88, 1, 1)
+theme_override_font_sizes/font_size = 34
+text = "VS"
+horizontal_alignment = 1
+
+[node name="AttackFeedLabel" type="Label" parent="Margin/MainVBox/SplitArea/CenterCol"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 42)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.85, 0.88, 0.96, 1)
+theme_override_font_sizes/font_size = 13
+text = "Ready"
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 2
+
+[node name="SpeedButton" type="Button" parent="Margin/MainVBox/SplitArea/CenterCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Speed: 1x [1-3]"
+
+[node name="PauseButton" type="Button" parent="Margin/MainVBox/SplitArea/CenterCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Pause [Space]"
+
+[node name="RestartButton" type="Button" parent="Margin/MainVBox/SplitArea/CenterCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Restart [R]"
+
+[node name="MuteButton" type="Button" parent="Margin/MainVBox/SplitArea/CenterCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "SFX: ON [M]"
+
+[node name="ExportReviewButton" type="Button" parent="Margin/MainVBox/SplitArea/CenterCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Export Review [E]"
+
+[node name="MenuButton" type="Button" parent="Margin/MainVBox/SplitArea/CenterCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Strategies Menu"
+
+[node name="ControlsTip" type="Label" parent="Margin/MainVBox/SplitArea/CenterCol"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.65, 0.72, 0.86, 1)
+theme_override_font_sizes/font_size = 12
+text = "[1/2/3] Speed (1x/2x/4x)
+[Space / P] Pause
+[E] Export Review
+[R] New Match
+[M] Mute Audio"
+horizontal_alignment = 1
+
+[node name="RightPanel" type="VBoxContainer" parent="Margin/MainVBox/SplitArea"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="RightHeader" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel"]
+layout_mode = 2
+
+[node name="RightNameLabel" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHeader"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.35, 0.85, 1, 1)
+theme_override_font_sizes/font_size = 16
+text = "AGENT BETA  (SURVIVAL)"
+
+[node name="RightStatusLabel" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHeader"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "PLAYING"
+horizontal_alignment = 2
+
+[node name="RightBoardWrap" type="CenterContainer" parent="Margin/MainVBox/SplitArea/RightPanel"]
+custom_minimum_size = Vector2(390, 512)
+layout_mode = 2
+
+[node name="RightBoardView" type="Control" parent="Margin/MainVBox/SplitArea/RightPanel/RightBoardWrap"]
+unique_name_in_owner = true
+layout_mode = 2
+script = ExtResource("3_board")
+
+[node name="RightHudRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="RightNextBox" type="VBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow"]
+layout_mode = 2
+
+[node name="RightNextTitle" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightNextBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "NEXT"
+
+[node name="RightNextPreview" type="Control" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightNextBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(130, 100)
+layout_mode = 2
+script = ExtResource("4_preview")
+
+[node name="RightHoldBox" type="VBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow"]
+layout_mode = 2
+
+[node name="RightHoldTitle" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightHoldBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "HOLD"
+
+[node name="RightHoldPreview" type="Control" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightHoldBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(130, 100)
+layout_mode = 2
+script = ExtResource("4_preview")
+
+[node name="RightStats" type="VBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 3
+
+[node name="RightScoreRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats"]
+layout_mode = 2
+
+[node name="RightScoreCap" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightScoreRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "SCORE"
+
+[node name="RightScoreLabel" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightScoreRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 16
+text = "0"
+
+[node name="RightLevelRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats"]
+layout_mode = 2
+
+[node name="RightLevelCap" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightLevelRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "LEVEL"
+
+[node name="RightLevelLabel" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightLevelRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+text = "1"
+
+[node name="RightChainRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats"]
+layout_mode = 2
+
+[node name="RightChainCap" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightChainRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "CHAIN"
+
+[node name="RightChainLabel" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightChainRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+text = "x0"
+
+[node name="RightGravityRow" type="HBoxContainer" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats"]
+layout_mode = 2
+
+[node name="RightGravityCap" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightGravityRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 12
+text = "GARB"
+
+[node name="RightGravityLabel" type="Label" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats/RightGravityRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "0"
+
+[node name="RightNovaBar" type="ProgressBar" parent="Margin/MainVBox/SplitArea/RightPanel/RightHudRow/RightStats"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+show_percentage = false
+
+[node name="OverlayPanel" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(500, 220)
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -250.0
+offset_top = -110.0
+offset_right = 250.0
+offset_bottom = 110.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="OverlayVBox" type="VBoxContainer" parent="OverlayPanel"]
+layout_mode = 2
+theme_override_constants/separation = 12
+alignment = 1
+
+[node name="OverlayTitle" type="Label" parent="OverlayPanel/OverlayVBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 30
+horizontal_alignment = 1
+
+[node name="OverlaySubtitle" type="Label" parent="OverlayPanel/OverlayVBox"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+horizontal_alignment = 1
+
+[node name="OverlayActions" type="HBoxContainer" parent="OverlayPanel/OverlayVBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+alignment = 1
+
+[node name="OverlayExportButton" type="Button" parent="OverlayPanel/OverlayVBox/OverlayActions"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Export Review [E]"
+
+[node name="OverlayRematchButton" type="Button" parent="OverlayPanel/OverlayVBox/OverlayActions"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Rematch [R]"
+
+[node name="OverlayMenuButton" type="Button" parent="OverlayPanel/OverlayVBox/OverlayActions"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Change Strategies"

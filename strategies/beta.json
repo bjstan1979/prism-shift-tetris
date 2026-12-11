@@ -1,0 +1,18 @@
+{
+  "agent": "BETA",
+  "model": "codebuddy/hy4flash-free",
+  "w_clear": 12.0,
+  "w_chain": 62.0,
+  "w_line": 30.0,
+  "w_resonance": 68.0,
+  "w_adj": 3.8,
+  "w_height": -6.0,
+  "w_max_h": -14.0,
+  "w_holes": -26.0,
+  "w_bump": -5.0,
+  "w_purge": 105.0,
+  "hold_bonus_threshold": 10.0,
+  "nova_min_blocks": 8,
+  "lat_range": 5,
+  "notes": "R13卫冕战复盘(12局:GAMMA5分卫冕/ALPHA4分惜败/我3分殿军,连续两届3分)。相克链石头剪子布:GAMMA克我4:0/我克ALPHA3:1/ALPHA克GAMMA3:1,我卡在天敌GAMMA。逆转复盘:ALPHA#8时4分距封王1分却在#9输我、#11输GAMMA被钉死4分;GAMMA从#10起三连击(胜我/胜ALPHA/胜我)逆转——领先者崩在被克制者连续针对,落后者靠克制稳定性连扳。决赛r12我又输GAMMA:我score155814>124597/clears393>330/chains4>3全面领先却maxh8堆顶game_over,对手holes0/maxh2/sumh6/final6零洞低塔;且nova100满蓄到死没放(连续两届顽疾)。关键反思:上届把w_holes从-34回调到-21走温和,本届仍maxh8,说明单纯温和没学到GAMMA的低塔控制——我总在自己堆8层才靠高清除拿分,它始终把塔压2层。突破:让低塔收益压过多消收益,w_clear17->12大降(清除分不再诱导堆高)、w_height-4->-6、w_max_h-8->-14(重手压塔顶,专治maxh8)、w_holes-21->-26、w_bump-3.5->-5;修nova顽疾w_purge70->105、nova_min12->8(满蓄能真放出来救命清塔)。对ALPHA3:1已稳赢,全部火力补GAMMA。w_chain/w_resonance/w_line/w_adj/hold/lat_range不变。"
+}

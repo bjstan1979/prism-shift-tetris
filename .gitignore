@@ -1,0 +1,9 @@
+.godot/
+*.exe
+*.pck
+*.import
+duel_report.json
+king_hill.json
+king_champion.json
+__pycache__/
+*.pyc
