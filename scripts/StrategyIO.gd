@@ -224,6 +224,7 @@ static func _validate_script_manifest(raw: Dictionary, manifest_path: String) ->
 	if exe == "":
 		return {"ok": false, "data": {}, "warnings": warnings, "error": "Script manifest 'command[0]' executable cannot be empty."}
 	var base_dir := manifest_path.get_base_dir()
+	exe = _resolve_script_arg(exe, base_dir)
 	var args_out: Array[String] = []
 	for i in range(1, cmd.size()):
 		args_out.append(_resolve_script_arg(str(cmd[i]), base_dir))
