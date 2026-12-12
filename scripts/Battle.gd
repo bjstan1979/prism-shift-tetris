@@ -120,7 +120,7 @@ func _ready() -> void:
 	left_board = BattleBoard.new()
 	right_board = BattleBoard.new()
 	left_agent = BattleAgent.new("AGENT " + left_slug.to_upper(), "combo")
-	right_agent = BattleAgent.new("AGENT " + right_slug.to_upper(), "survival")
+	right_agent = BattleAgent.new("AGENT " + right_slug.to_upper(), "combo")
 	left_agent.set_strategy_path(left_strategy_path)
 	right_agent.set_strategy_path(right_strategy_path)
 
@@ -194,15 +194,22 @@ func _process(delta: float) -> void:
 	if is_paused or is_match_over:
 		return
 
-	# Fair async latency barrier: while an external programmable agent is thinking
-	# within its timeout_ms budget, poll it without advancing either board's gravity/AI timers.
-	var left_waiting := left_agent.is_waiting_for_decision()
-	var right_waiting := right_agent.is_waiting_for_decision()
-	if left_waiting or right_waiting:
-		if left_waiting:
-			left_agent.step(left_board, right_board)
-		if right_waiting:
-			right_agent.step(right_board, left_board)
+	# Phase 1: Fair symmetric async latency barrier.
+	# Poll any in-flight external agent requests WITHOUT advancing timers or executing actions
+	# until BOTH sides have finished thinking, eliminating left-vs-right frame-race drift.
+	var left_pending := left_agent.has_pending_decision()
+	var right_pending := right_agent.has_pending_decision()
+	if left_pending or right_pending:
+		var left_still := left_agent.poll_pending_decision(left_board) if left_pending else false
+		var right_still := right_agent.poll_pending_decision(right_board) if right_pending else false
+		if left_still or right_still:
+			_sync_ui()
+			return
+		# Both sides finished thinking; execute their due steps symmetrically on this exact frame.
+		_execute_ready_ai_steps()
+		_drain_events(left_board, right_board, left_board_view, right_board_view, left_agent.get_display_name())
+		_drain_events(right_board, left_board, right_board_view, left_board_view, right_agent.get_display_name())
+		_check_match_end()
 		_sync_ui()
 		return
 
@@ -213,9 +220,38 @@ func _process(delta: float) -> void:
 	left_board.update_difficulty(sim_elapsed)
 	right_board.update_difficulty(sim_elapsed)
 
-	_step_side(left_board, right_board, left_agent, true, sim_delta)
-	_step_side(right_board, left_board, right_agent, false, sim_delta)
+	# Phase 2: Symmetric gravity ticks for both boards.
+	_step_gravity_side(left_board, true, sim_delta)
+	_step_gravity_side(right_board, false, sim_delta)
 
+	# Phase 3: Advance AI step timers symmetrically.
+	var left_due := false
+	if not left_board.is_game_over and not left_board.active_piece.is_empty():
+		left_ai_timer += sim_delta
+		if left_ai_timer >= BASE_AI_STEP_INTERVAL:
+			left_due = true
+	var right_due := false
+	if not right_board.is_game_over and not right_board.active_piece.is_empty():
+		right_ai_timer += sim_delta
+		if right_ai_timer >= BASE_AI_STEP_INTERVAL:
+			right_due = true
+
+	# Phase 4: Prepare AI decisions from pre-step opponent snapshots (zero read-after-write bias).
+	if left_due or right_due:
+		var left_opp_snap := left_agent.build_opponent_snapshot(right_board)
+		var right_opp_snap := right_agent.build_opponent_snapshot(left_board)
+		var left_needs_wait := left_agent.prepare_step(left_board, left_opp_snap) if left_due else false
+		var right_needs_wait := right_agent.prepare_step(right_board, right_opp_snap) if right_due else false
+		if left_needs_wait or right_needs_wait:
+			# Hold both sides until all in-flight requests resolve in Phase 1.
+			_drain_events(left_board, right_board, left_board_view, right_board_view, left_agent.get_display_name())
+			_drain_events(right_board, left_board, right_board_view, left_board_view, right_agent.get_display_name())
+			_check_match_end()
+			_sync_ui()
+			return
+		_execute_ready_ai_steps()
+
+	# Phase 5: Simultaneous event drain & match end check.
 	_drain_events(left_board, right_board, left_board_view, right_board_view, left_agent.get_display_name())
 	_drain_events(right_board, left_board, right_board_view, left_board_view, right_agent.get_display_name())
 
@@ -223,10 +259,9 @@ func _process(delta: float) -> void:
 	_sync_ui()
 
 
-func _step_side(board: BattleBoard, opp_board: BattleBoard, agent: BattleAgent, is_left: bool, sim_delta: float) -> void:
+func _step_gravity_side(board: BattleBoard, is_left: bool, sim_delta: float) -> void:
 	if board.is_game_over or board.active_piece.is_empty():
 		return
-
 	var interval := maxf(
 		MIN_FALL_INTERVAL,
 		BASE_FALL_INTERVAL - float(board.level - 1) * 0.045 - float(board.difficulty_tier) * 0.06
@@ -236,21 +271,22 @@ func _step_side(board: BattleBoard, opp_board: BattleBoard, agent: BattleAgent, 
 		if left_fall_timer >= interval:
 			left_fall_timer = 0.0
 			board.step_gravity(false)
-
-		left_ai_timer += sim_delta
-		if left_ai_timer >= BASE_AI_STEP_INTERVAL:
-			left_ai_timer = 0.0
-			agent.step(board, opp_board)
 	else:
 		right_fall_timer += sim_delta
 		if right_fall_timer >= interval:
 			right_fall_timer = 0.0
 			board.step_gravity(false)
 
-		right_ai_timer += sim_delta
-		if right_ai_timer >= BASE_AI_STEP_INTERVAL:
-			right_ai_timer = 0.0
-			agent.step(board, opp_board)
+
+func _execute_ready_ai_steps() -> void:
+	var run_left := (not left_board.is_game_over and not left_board.active_piece.is_empty() and left_ai_timer >= BASE_AI_STEP_INTERVAL)
+	var run_right := (not right_board.is_game_over and not right_board.active_piece.is_empty() and right_ai_timer >= BASE_AI_STEP_INTERVAL)
+	if run_left:
+		left_ai_timer = 0.0
+		left_agent.execute_step(left_board)
+	if run_right:
+		right_ai_timer = 0.0
+		right_agent.execute_step(right_board)
 
 
 func _drain_events(src_board: BattleBoard, dst_board: BattleBoard, src_view: BoardView, dst_view: BoardView, tag: String) -> void:

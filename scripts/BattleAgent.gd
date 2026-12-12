@@ -94,6 +94,10 @@ func is_waiting_for_decision() -> bool:
 	return agent_kind == "script" and _bridge != null and _bridge.is_thinking()
 
 
+func has_pending_decision() -> bool:
+	return agent_kind == "script" and _bridge != null and _bridge.has_pending_request()
+
+
 func shutdown() -> void:
 	if _bridge != null:
 		_bridge.close()
@@ -119,53 +123,66 @@ func reset() -> void:
 		_load_weights()
 
 
-func step(board: BattleBoard, opponent_board: BattleBoard = null) -> void:
+func poll_pending_decision(board: BattleBoard) -> bool:
 	if board.is_game_over or board.active_piece.is_empty():
-		return
+		return false
+	if agent_kind != "script" or _bridge == null or not _bridge.has_pending_request():
+		return false
+	var polled := _bridge.poll_decision()
+	var st := str(polled.get("status", "idle"))
+	if st == "thinking":
+		return true
+	_planned_piece_ref = board.active_piece
+	_last_think_ms = float(polled.get("elapsed_ms", 0.0))
+	if st == "ok":
+		var ok_applied := _apply_external_action(board, polled["action"])
+		if ok_applied:
+			_last_source = "script"
+		else:
+			_bridge.invalid_moves += 1
+			_last_source = "fallback_invalid"
+			_plan_moves(board)
+	else:
+		_last_source = "fallback_" + st
+		_plan_moves(board)
+	return false
 
-	# External programmable agent async pipeline
+
+func prepare_step(board: BattleBoard, opp_snapshot: Dictionary = {}) -> bool:
+	if board.is_game_over or board.active_piece.is_empty():
+		return false
+
+	# External programmable agent async pipeline (prepare/poll only; never executes board actions)
 	if agent_kind == "script" and _bridge != null:
 		if _planned_piece_ref != board.active_piece or _action_queue.is_empty():
 			if _bridge.has_pending_request():
-				var polled := _bridge.poll_decision()
-				var st := str(polled.get("status", "idle"))
-				if st == "thinking":
-					return  # Still thinking within timeout budget; board gravity is paused fairly
-				_planned_piece_ref = board.active_piece
-				_last_think_ms = float(polled.get("elapsed_ms", 0.0))
-				if st == "ok":
-					var ok_applied := _apply_external_action(board, polled["action"])
-					if ok_applied:
-						_last_source = "script"
-					else:
-						_bridge.invalid_moves += 1
-						_last_source = "fallback_invalid"
-						_plan_moves(board)
-				else:
-					_last_source = "fallback_" + st
-					_plan_moves(board)
-			else:
-				var obs := _build_observation(board, opponent_board)
-				if _bridge.request_decision(obs):
-					return
-				# Process failed to start; fallback immediately
-				_planned_piece_ref = board.active_piece
-				_last_source = "fallback_launch_error"
-				_plan_moves(board)
-	else:
-		# Built-in weight agent
-		if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_blocks(board.grid) >= clampi(int(_w("nova_min_blocks", 12)), 1, 200):
-			var nova_piece_num := board.piece_counter
-			if board.activate_prism_nova():
-				_record_decision(board, "prism_nova", nova_piece_num, "")
-			_action_queue.clear()
-			_planned_piece_ref = {}
-			return
-
-		if _planned_piece_ref != board.active_piece or _action_queue.is_empty():
-			_last_source = "builtin"
-			_last_think_ms = 0.0
+				return poll_pending_decision(board)
+			var obs := _build_observation_from_snapshot(board, opp_snapshot)
+			if _bridge.request_decision(obs):
+				return true
+			# Process failed to start; fallback immediately
+			_planned_piece_ref = board.active_piece
+			_last_source = "fallback_launch_error"
 			_plan_moves(board)
+		return false
+
+	# Built-in weight agent
+	if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_blocks(board.grid) >= clampi(int(_w("nova_min_blocks", 12)), 1, 200):
+		_action_queue.clear()
+		_action_queue.append("nova")
+		_planned_piece_ref = board.active_piece
+		return false
+
+	if _planned_piece_ref != board.active_piece or _action_queue.is_empty():
+		_last_source = "builtin"
+		_last_think_ms = 0.0
+		_plan_moves(board)
+	return false
+
+
+func execute_step(board: BattleBoard) -> void:
+	if board.is_game_over or board.active_piece.is_empty():
+		return
 
 	if _action_queue.is_empty():
 		board.hard_drop()
@@ -205,7 +222,42 @@ func step(board: BattleBoard, opponent_board: BattleBoard = null) -> void:
 			_record_decision(board, "hard_drop", fallback_piece_num, fallback_piece_name)
 
 
+func step(board: BattleBoard, opponent_board: BattleBoard = null) -> void:
+	if board.is_game_over or board.active_piece.is_empty():
+		return
+	var opp_snap := build_opponent_snapshot(opponent_board)
+	if prepare_step(board, opp_snap):
+		return
+	execute_step(board)
+
+
+func build_opponent_snapshot(opponent_board: BattleBoard) -> Dictionary:
+	if opponent_board == null:
+		return {}
+	var oh := _compute_heights(opponent_board.grid)
+	var omax := 0
+	var osum := 0
+	for h in oh:
+		osum += h
+		omax = maxi(omax, h)
+	return {
+		"score": opponent_board.score,
+		"level": opponent_board.level,
+		"attacks_sent": opponent_board.attacks_sent,
+		"pending_garbage": opponent_board.pending_garbage,
+		"prism_charge": opponent_board.prism_charge,
+		"max_height": omax,
+		"sum_height": osum,
+		"holes": _count_holes(opponent_board.grid),
+		"is_game_over": opponent_board.is_game_over,
+	}
+
+
 func _build_observation(board: BattleBoard, opponent_board: BattleBoard) -> Dictionary:
+	return _build_observation_from_snapshot(board, build_opponent_snapshot(opponent_board))
+
+
+func _build_observation_from_snapshot(board: BattleBoard, opp_info: Dictionary) -> Dictionary:
 	var heights := _compute_heights(board.grid)
 	var max_h := 0
 	var sum_h := 0
@@ -216,26 +268,6 @@ func _build_observation(board: BattleBoard, opponent_board: BattleBoard) -> Dict
 	var next_arr: Array = []
 	for np in board.next_queue:
 		next_arr.append(BattleBoard.export_piece_dict(np))
-
-	var opp_info := {}
-	if opponent_board != null:
-		var oh := _compute_heights(opponent_board.grid)
-		var omax := 0
-		var osum := 0
-		for h in oh:
-			osum += h
-			omax = maxi(omax, h)
-		opp_info = {
-			"score": opponent_board.score,
-			"level": opponent_board.level,
-			"attacks_sent": opponent_board.attacks_sent,
-			"pending_garbage": opponent_board.pending_garbage,
-			"prism_charge": opponent_board.prism_charge,
-			"max_height": omax,
-			"sum_height": osum,
-			"holes": _count_holes(opponent_board.grid),
-			"is_game_over": opponent_board.is_game_over,
-		}
 
 	return {
 		"protocol_version": 1,
