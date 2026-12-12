@@ -1,8 +1,8 @@
 extends Control
 
-const BASE_FALL_INTERVAL: float = 0.72
-const MIN_FALL_INTERVAL: float = 0.08
-const BASE_AI_STEP_INTERVAL: float = 0.065
+const TURN_PACING_INTERVALS: Array[float] = [0.22, 0.09, 0.02]
+
+enum TurnPhase { PACING, DECIDING }
 
 @onready var audio: AudioSynth = $AudioSynth
 
@@ -50,10 +50,16 @@ var right_board: BattleBoard
 var left_agent: BattleAgent
 var right_agent: BattleAgent
 
-var left_fall_timer: float = 0.0
-var right_fall_timer: float = 0.0
-var left_ai_timer: float = 0.0
-var right_ai_timer: float = 0.0
+var turn_count: int = 0
+var _turn_phase: int = TurnPhase.PACING
+var _pacing_timer: float = 0.0
+var _left_decision: Dictionary = {}
+var _right_decision: Dictionary = {}
+var _left_turn_opp_snap: Dictionary = {}
+var _right_turn_opp_snap: Dictionary = {}
+var _left_hold_used_this_turn: bool = false
+var _right_hold_used_this_turn: bool = false
+var _is_headless: bool = false
 
 var match_elapsed: float = 0.0
 var sim_elapsed: float = 0.0
@@ -102,6 +108,7 @@ var _fixed_seed: int = 0
 
 func _ready() -> void:
 	randomize()
+	_is_headless = DisplayServer.get_name() == "headless"
 	left_board_view.configure_grid(GameData.GRID_WIDTH, GameData.GRID_HEIGHT, 24.0, 14.0, false)
 	right_board_view.configure_grid(GameData.GRID_WIDTH, GameData.GRID_HEIGHT, 24.0, 14.0, false)
 
@@ -194,102 +201,194 @@ func _process(delta: float) -> void:
 	if is_paused or is_match_over:
 		return
 
-	# Phase 1: Fair symmetric async latency barrier.
-	# Poll any in-flight external agent requests WITHOUT advancing timers or executing actions
-	# until BOTH sides have finished thinking, eliminating left-vs-right frame-race drift.
-	var left_pending := left_agent.has_pending_decision()
-	var right_pending := right_agent.has_pending_decision()
-	if left_pending or right_pending:
-		var left_still := left_agent.poll_pending_decision(left_board) if left_pending else false
-		var right_still := right_agent.poll_pending_decision(right_board) if right_pending else false
-		if left_still or right_still:
-			_sync_ui()
-			return
-		# Both sides finished thinking; execute their due steps symmetrically on this exact frame.
-		_execute_ready_ai_steps()
-		_drain_events(left_board, right_board, left_board_view, right_board_view, left_agent.get_display_name())
-		_drain_events(right_board, left_board, right_board_view, left_board_view, right_agent.get_display_name())
-		_check_match_end()
+	match_elapsed += delta
+
+	# Deterministic Lockstep Turn Engine:
+	# - Game state advances ONLY in synchronized discrete turns (zero FPS / speed / delta drift).
+	# - Both agents observe identical pre-turn board snapshots and resolve simultaneously.
+	if _turn_phase == TurnPhase.DECIDING:
+		_poll_lockstep_decisions()
 		_sync_ui()
 		return
 
-	var sim_delta := delta * speed_levels[speed_idx]
-	match_elapsed += delta
-	sim_elapsed += sim_delta
+	var pace_interval := 0.0 if _is_headless else TURN_PACING_INTERVALS[clampi(speed_idx, 0, TURN_PACING_INTERVALS.size() - 1)]
+	_pacing_timer += delta
+	if _pacing_timer < pace_interval:
+		return
+	_pacing_timer = 0.0
+	_begin_lockstep_turn()
 
-	left_board.update_difficulty(sim_elapsed)
-	right_board.update_difficulty(sim_elapsed)
 
-	# Phase 2: Symmetric gravity ticks for both boards.
-	_step_gravity_side(left_board, true, sim_delta)
-	_step_gravity_side(right_board, false, sim_delta)
+func _begin_lockstep_turn() -> void:
+	_turn_phase = TurnPhase.DECIDING
+	_left_decision = {}
+	_right_decision = {}
+	_left_hold_used_this_turn = false
+	_right_hold_used_this_turn = false
 
-	# Phase 3: Advance AI step timers symmetrically.
-	var left_due := false
-	if not left_board.is_game_over and not left_board.active_piece.is_empty():
-		left_ai_timer += sim_delta
-		if left_ai_timer >= BASE_AI_STEP_INTERVAL:
-			left_due = true
-	var right_due := false
-	if not right_board.is_game_over and not right_board.active_piece.is_empty():
-		right_ai_timer += sim_delta
-		if right_ai_timer >= BASE_AI_STEP_INTERVAL:
-			right_due = true
+	# Pre-turn symmetric snapshots (zero read-after-write bias even across hold re-prompts)
+	_left_turn_opp_snap = left_agent.build_opponent_snapshot(right_board)
+	_right_turn_opp_snap = right_agent.build_opponent_snapshot(left_board)
 
-	# Phase 4: Prepare AI decisions from pre-step opponent snapshots (zero read-after-write bias).
-	if left_due or right_due:
-		var left_opp_snap := left_agent.build_opponent_snapshot(right_board)
-		var right_opp_snap := right_agent.build_opponent_snapshot(left_board)
-		var left_needs_wait := left_agent.prepare_step(left_board, left_opp_snap) if left_due else false
-		var right_needs_wait := right_agent.prepare_step(right_board, right_opp_snap) if right_due else false
-		if left_needs_wait or right_needs_wait:
-			# Hold both sides until all in-flight requests resolve in Phase 1.
-			_drain_events(left_board, right_board, left_board_view, right_board_view, left_agent.get_display_name())
-			_drain_events(right_board, left_board, right_board_view, left_board_view, right_agent.get_display_name())
-			_check_match_end()
-			_sync_ui()
+	_request_side_decision(true)
+	_request_side_decision(false)
+
+	if not _left_decision.is_empty() and not _right_decision.is_empty():
+		_resolve_lockstep_turn()
+	else:
+		_sync_ui()
+
+
+func _request_side_decision(is_left: bool) -> void:
+	var board := left_board if is_left else right_board
+	var agent := left_agent if is_left else right_agent
+	var opp_snap := _left_turn_opp_snap if is_left else _right_turn_opp_snap
+	var res := agent.begin_turn_decision(board, opp_snap)
+	if bool(res.get("ready", false)):
+		_accept_side_decision(is_left, res.get("decision", {"type": "noop"}))
+
+
+func _poll_lockstep_decisions() -> void:
+	if _left_decision.is_empty():
+		var lres := left_agent.poll_turn_decision(left_board)
+		if bool(lres.get("ready", false)):
+			_accept_side_decision(true, lres.get("decision", {"type": "noop"}))
+
+	if _right_decision.is_empty():
+		var rres := right_agent.poll_turn_decision(right_board)
+		if bool(rres.get("ready", false)):
+			_accept_side_decision(false, rres.get("decision", {"type": "noop"}))
+
+	if not _left_decision.is_empty() and not _right_decision.is_empty():
+		_resolve_lockstep_turn()
+
+
+func _accept_side_decision(is_left: bool, decision: Dictionary) -> void:
+	var board := left_board if is_left else right_board
+	var hold_used := _left_hold_used_this_turn if is_left else _right_hold_used_this_turn
+	var dtype := str(decision.get("type", "noop"))
+
+	# Free-tempo Hold sub-step: execute hold and immediately re-prompt the same side within this turn.
+	if dtype == "hold" and not hold_used and board.can_hold and not board.is_game_over:
+		if is_left:
+			_left_hold_used_this_turn = true
+		else:
+			_right_hold_used_this_turn = true
+		board.hold_active_piece()
+		if board.is_game_over:
+			if is_left:
+				_left_decision = {"type": "noop"}
+			else:
+				_right_decision = {"type": "noop"}
 			return
-		_execute_ready_ai_steps()
+		_request_side_decision(is_left)
+		return
 
-	# Phase 5: Simultaneous event drain & match end check.
+	if is_left:
+		_left_decision = decision
+	else:
+		_right_decision = decision
+
+
+func _apply_side_action(board: BattleBoard, decision: Dictionary) -> Dictionary:
+	if board.is_game_over or board.active_piece.is_empty():
+		return {"net_attack": 0, "did_place": false, "action_name": "noop", "piece_num": board.pieces_spawned, "piece_name": ""}
+
+	var dtype := str(decision.get("type", "noop"))
+	if dtype == "nova":
+		var elem := int(decision.get("element", 0))
+		var nres := board.execute_nova_and_resolve(elem)
+		return {
+			"net_attack": int(nres.get("net_attack", 0)),
+			"did_place": false,
+			"action_name": "prism_nova",
+			"piece_num": board.pieces_spawned,
+			"piece_name": str(GameData.ELEMENT_NAMES.get(int(nres.get("element", 0)), "")),
+		}
+
+	if dtype == "place":
+		if bool(decision.get("use_hold", false)) and board.can_hold:
+			board.hold_active_piece()
+			if board.is_game_over:
+				return {"net_attack": 0, "did_place": false, "action_name": "hold_topout", "piece_num": board.pieces_spawned, "piece_name": ""}
+		var rot := int(decision.get("rot", 0))
+		var tx := int(decision.get("x", int(GameData.GRID_WIDTH / 2) - 1))
+		var pres := board.execute_place_and_resolve(rot, tx)
+		if bool(pres.get("ok", false)):
+			return {
+				"net_attack": int(pres.get("net_attack", 0)),
+				"did_place": true,
+				"action_name": "hard_drop",
+				"piece_num": int(pres.get("piece_num", board.pieces_spawned)),
+				"piece_name": str(pres.get("piece_name", "")),
+			}
+		# Safety fallback if atomic placement somehow failed validation
+		var fb_num := board.pieces_spawned
+		var fb_name := str(board.active_piece.get("name", ""))
+		board.hard_drop()
+		return {"net_attack": 0, "did_place": false, "action_name": "hard_drop", "piece_num": fb_num, "piece_name": fb_name}
+
+	return {"net_attack": 0, "did_place": false, "action_name": "noop", "piece_num": board.pieces_spawned, "piece_name": ""}
+
+
+func _resolve_lockstep_turn() -> void:
+	# 1. Execute both sides' actions independently (neither mutates opponent's board yet)
+	var l_res := _apply_side_action(left_board, _left_decision)
+	var r_res := _apply_side_action(right_board, _right_decision)
+
+	var l_atk := int(l_res["net_attack"])
+	var r_atk := int(r_res["net_attack"])
+
+	# 2. Symmetric simultaneous mid-air attack clash
+	var clash := mini(l_atk, r_atk)
+	if clash > 0:
+		left_board.record_clash_cancel(clash)
+		right_board.record_clash_cancel(clash)
+		l_atk -= clash
+		r_atk -= clash
+
+	# 3. Apply previously-pending garbage (already visible in this turn's observation)
+	if bool(l_res["did_place"]) and not left_board.is_game_over:
+		left_board.apply_existing_garbage()
+	if bool(r_res["did_place"]) and not right_board.is_game_over:
+		right_board.apply_existing_garbage()
+
+	# 4. Deliver net new attacks as telegraphed waves for next turn's observation
+	if l_atk > 0:
+		left_board.record_outgoing_attack(l_atk)
+		right_board.queue_garbage(l_atk)
+	if r_atk > 0:
+		right_board.record_outgoing_attack(r_atk)
+		left_board.queue_garbage(r_atk)
+
+	# 5. Spawn next piece symmetrically for sides that placed
+	if bool(l_res["did_place"]) and not left_board.is_game_over:
+		left_board.spawn_next_piece()
+	if bool(r_res["did_place"]) and not right_board.is_game_over:
+		right_board.spawn_next_piece()
+
+	# 6. Advance deterministic turn counter and turn-based difficulty curve
+	turn_count += 1
+	sim_elapsed = float(turn_count)
+	left_board.update_difficulty_turn(turn_count)
+	right_board.update_difficulty_turn(turn_count)
+
+	# 7. Record post-turn decision telemetry
+	if str(l_res["action_name"]) != "noop":
+		left_agent.record_turn_decision(left_board, str(l_res["action_name"]), int(l_res["piece_num"]), str(l_res["piece_name"]))
+	if str(r_res["action_name"]) != "noop":
+		right_agent.record_turn_decision(right_board, str(r_res["action_name"]), int(r_res["piece_num"]), str(r_res["piece_name"]))
+
+	# 8. Drain visual/audio events, check match end, sync UI
 	_drain_events(left_board, right_board, left_board_view, right_board_view, left_agent.get_display_name())
 	_drain_events(right_board, left_board, right_board_view, left_board_view, right_agent.get_display_name())
 
+	_turn_phase = TurnPhase.PACING
 	_check_match_end()
 	_sync_ui()
 
 
-func _step_gravity_side(board: BattleBoard, is_left: bool, sim_delta: float) -> void:
-	if board.is_game_over or board.active_piece.is_empty():
-		return
-	var interval := maxf(
-		MIN_FALL_INTERVAL,
-		BASE_FALL_INTERVAL - float(board.level - 1) * 0.045 - float(board.difficulty_tier) * 0.06
-	)
-	if is_left:
-		left_fall_timer += sim_delta
-		if left_fall_timer >= interval:
-			left_fall_timer = 0.0
-			board.step_gravity(false)
-	else:
-		right_fall_timer += sim_delta
-		if right_fall_timer >= interval:
-			right_fall_timer = 0.0
-			board.step_gravity(false)
-
-
-func _execute_ready_ai_steps() -> void:
-	var run_left := (not left_board.is_game_over and not left_board.active_piece.is_empty() and left_ai_timer >= BASE_AI_STEP_INTERVAL)
-	var run_right := (not right_board.is_game_over and not right_board.active_piece.is_empty() and right_ai_timer >= BASE_AI_STEP_INTERVAL)
-	if run_left:
-		left_ai_timer = 0.0
-		left_agent.execute_step(left_board)
-	if run_right:
-		right_ai_timer = 0.0
-		right_agent.execute_step(right_board)
-
-
-func _drain_events(src_board: BattleBoard, dst_board: BattleBoard, src_view: BoardView, dst_view: BoardView, tag: String) -> void:
+func _drain_events(src_board: BattleBoard, _dst_board: BattleBoard, src_view: BoardView, dst_view: BoardView, tag: String) -> void:
 	if src_board.events.is_empty():
 		return
 	for ev in src_board.events:
@@ -307,7 +406,6 @@ func _drain_events(src_board: BattleBoard, dst_board: BattleBoard, src_view: Boa
 				src_view.spawn_popup(ev["pos"], ev["text"], ev["color"])
 			"attack":
 				var amt: int = ev["amount"]
-				dst_board.queue_garbage(amt)
 				dst_view.trigger_shake(4.0, 0.12)
 				attack_feed_label.text = "%s sent +%d garbage!" % [tag, amt]
 	src_board.events.clear()
@@ -326,6 +424,10 @@ func _check_match_end() -> void:
 			if left_board.score > right_board.score:
 				winner_slug = "left"
 			elif right_board.score > left_board.score:
+				winner_slug = "right"
+			elif left_board.attacks_sent > right_board.attacks_sent:
+				winner_slug = "left"
+			elif right_board.attacks_sent > left_board.attacks_sent:
 				winner_slug = "right"
 		elif right_board.is_game_over:
 			winner_slug = "left"
@@ -493,10 +595,15 @@ func _start_single_game() -> void:
 	left_agent.reset()
 	right_agent.reset()
 
-	left_fall_timer = 0.0
-	right_fall_timer = 0.0
-	left_ai_timer = 0.0
-	right_ai_timer = 0.0
+	turn_count = 0
+	_turn_phase = TurnPhase.PACING
+	_pacing_timer = 0.0
+	_left_decision = {}
+	_right_decision = {}
+	_left_turn_opp_snap = {}
+	_right_turn_opp_snap = {}
+	_left_hold_used_this_turn = false
+	_right_hold_used_this_turn = false
 	match_elapsed = 0.0
 	sim_elapsed = 0.0
 	is_paused = false
@@ -554,14 +661,12 @@ func _sync_ui() -> void:
 	left_nova_bar.value = left_board.prism_charge
 	right_nova_bar.value = right_board.prism_charge
 
-	var mins := int(match_elapsed) / 60
-	var secs := int(match_elapsed) % 60
 	if left_board.bedrock_rows > 0:
-		timer_label.text = "%02d:%02d  •  x%.1f  BEDROCK %d" % [mins, secs, left_board.attack_multiplier, left_board.bedrock_rows]
+		timer_label.text = "TURN %d  •  x%.2f  BEDROCK %d" % [turn_count, left_board.attack_multiplier, left_board.bedrock_rows]
 	elif left_board.difficulty_tier > 0:
-		timer_label.text = "%02d:%02d  •  OVERDRIVE x%.1f" % [mins, secs, left_board.attack_multiplier]
+		timer_label.text = "TURN %d  •  OVERDRIVE x%.2f" % [turn_count, left_board.attack_multiplier]
 	else:
-		timer_label.text = "%02d:%02d" % [mins, secs]
+		timer_label.text = "TURN %d" % turn_count
 
 
 func _sync_board_view(board: BattleBoard, view: BoardView, next_prev: PiecePreview, hold_prev: PiecePreview) -> void:
@@ -613,6 +718,9 @@ func _numeric_stats(board: BattleBoard, agent: BattleAgent) -> Dictionary:
 		"pieces_placed": board.pieces_spawned,
 		"lines_cleared": board.total_clears,
 		"best_chain": board.best_chain,
+		"max_combo": board.max_combo,
+		"max_b2b": board.max_b2b,
+		"perfect_clears": board.perfect_clears,
 		"attacks_sent": board.attacks_sent,
 		"garbage_received": board.garbage_received_total,
 		"garbage_received_total": board.garbage_received_total,
@@ -664,6 +772,7 @@ func _build_single_game_report(winner_text: String, game_number: int) -> Diction
 		"game": game_number,
 		"seed": current_seed,
 		"winner": winner_text,
+		"turns": turn_count,
 		"duration_seconds": snappedf(match_elapsed, 0.01),
 		"sim_seconds": snappedf(sim_elapsed, 0.01),
 		"difficulty_tier": left_board.difficulty_tier,
@@ -686,7 +795,9 @@ func _build_duel_report(_winner_slug: String = "") -> Dictionary:
 	var ln: String = left_agent.get_display_name().to_upper()
 	var rn: String = right_agent.get_display_name().to_upper()
 	var report := {
-		"schema_version": 3,
+		"schema_version": 4,
+		"ruleset_version": BattleBoard.RULESET_VERSION,
+		"engine_mode": "deterministic_lockstep_v2",
 		"board_size": "%dx%d" % [GameData.GRID_WIDTH, GameData.GRID_HEIGHT],
 		"gravity_mode": "classic_down",
 		"exported_at": Time.get_datetime_string_from_system(),

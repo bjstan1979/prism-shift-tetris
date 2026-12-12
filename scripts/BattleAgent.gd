@@ -4,9 +4,6 @@ extends RefCounted
 var agent_name: String = "AGENT"
 var style: String = "combo"  # "combo" or "survival"
 
-var _action_queue: Array[String] = []
-var _planned_piece_ref: Dictionary = {}
-
 # External strategy weights (JSON) OR programmable script (NDJSON stdio).
 var strategy_path: String = ""
 var agent_kind: String = "weights"  # "weights" or "script"
@@ -111,8 +108,6 @@ func _w(key: String, default_val: float) -> float:
 
 
 func reset() -> void:
-	_action_queue.clear()
-	_planned_piece_ref = {}
 	decisions.clear()
 	_last_think_ms = 0.0
 	_last_source = "builtin"
@@ -123,113 +118,80 @@ func reset() -> void:
 		_load_weights()
 
 
-func poll_pending_decision(board: BattleBoard) -> bool:
+# --- Lockstep Turn Decision API ---
+
+func begin_turn_decision(board: BattleBoard, opp_snapshot: Dictionary) -> Dictionary:
 	if board.is_game_over or board.active_piece.is_empty():
-		return false
+		return {"ready": true, "decision": {"type": "noop"}}
+
+	if agent_kind == "script" and _bridge != null:
+		var obs := _build_observation_from_snapshot(board, opp_snapshot)
+		if _bridge.request_decision(obs):
+			return {"ready": false, "decision": {}}
+		# Failed to launch process -> deterministic fallback
+		_last_think_ms = 0.0
+		_last_source = "fallback_launch_error"
+		return {"ready": true, "decision": _plan_builtin_decision(board)}
+
+	_last_think_ms = 0.0
+	_last_source = "builtin"
+	return {"ready": true, "decision": _plan_builtin_decision(board)}
+
+
+func poll_turn_decision(board: BattleBoard) -> Dictionary:
+	if board.is_game_over or board.active_piece.is_empty():
+		return {"ready": true, "decision": {"type": "noop"}}
 	if agent_kind != "script" or _bridge == null or not _bridge.has_pending_request():
-		return false
+		return {"ready": true, "decision": _plan_builtin_decision(board)}
+
 	var polled := _bridge.poll_decision()
 	var st := str(polled.get("status", "idle"))
 	if st == "thinking":
-		return true
-	_planned_piece_ref = board.active_piece
+		return {"ready": false, "decision": {}}
+
 	_last_think_ms = float(polled.get("elapsed_ms", 0.0))
 	if st == "ok":
-		var ok_applied := _apply_external_action(board, polled["action"])
-		if ok_applied:
+		var parsed := _parse_external_action(board, polled["action"])
+		if bool(parsed["ok"]):
 			_last_source = "script"
-		else:
-			_bridge.invalid_moves += 1
-			_last_source = "fallback_invalid"
-			_plan_moves(board)
-	else:
-		_last_source = "fallback_" + st
-		_plan_moves(board)
-	return false
+			return {"ready": true, "decision": parsed["decision"]}
+		_bridge.invalid_moves += 1
+		_last_source = "fallback_invalid"
+		return {"ready": true, "decision": _plan_builtin_decision(board)}
+
+	_last_source = "fallback_" + st
+	return {"ready": true, "decision": _plan_builtin_decision(board)}
 
 
-func prepare_step(board: BattleBoard, opp_snapshot: Dictionary = {}) -> bool:
-	if board.is_game_over or board.active_piece.is_empty():
-		return false
-
-	# External programmable agent async pipeline (prepare/poll only; never executes board actions)
-	if agent_kind == "script" and _bridge != null:
-		if _planned_piece_ref != board.active_piece or _action_queue.is_empty():
-			if _bridge.has_pending_request():
-				return poll_pending_decision(board)
-			var obs := _build_observation_from_snapshot(board, opp_snapshot)
-			if _bridge.request_decision(obs):
-				return true
-			# Process failed to start; fallback immediately
-			_planned_piece_ref = board.active_piece
-			_last_source = "fallback_launch_error"
-			_plan_moves(board)
-		return false
-
-	# Built-in weight agent
-	if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_blocks(board.grid) >= clampi(int(_w("nova_min_blocks", 12)), 1, 200):
-		_action_queue.clear()
-		_action_queue.append("nova")
-		_planned_piece_ref = board.active_piece
-		return false
-
-	if _planned_piece_ref != board.active_piece or _action_queue.is_empty():
-		_last_source = "builtin"
-		_last_think_ms = 0.0
-		_plan_moves(board)
-	return false
+func record_turn_decision(board: BattleBoard, action_name: String, piece_num: int, piece_name: String) -> void:
+	var heights := _compute_heights(board.grid)
+	var sum_h := 0
+	var max_h := 0
+	for h in heights:
+		sum_h += h
+		max_h = maxi(max_h, h)
+	decisions.append({
+		"turn": board.turn_count,
+		"action": action_name,
+		"source": _last_source,
+		"think_ms": snappedf(_last_think_ms, 0.01),
+		"piece": piece_num,
+		"piece_name": piece_name,
+		"score": board.score,
+		"level": board.level,
+		"clears": board.total_clears,
+		"attacks": board.attacks_sent,
+		"combo": board.combo,
+		"b2b": board.b2b,
+		"blocks": _count_blocks(board.grid),
+		"max_height": max_h,
+		"sum_height": sum_h,
+		"holes": _count_holes(board.grid),
+		"garbage_pending": board.pending_garbage,
+	})
 
 
-func execute_step(board: BattleBoard) -> void:
-	if board.is_game_over or board.active_piece.is_empty():
-		return
-
-	if _action_queue.is_empty():
-		board.hard_drop()
-		return
-
-	var act: String = _action_queue.pop_front()
-	match act:
-		"nova":
-			var nova_piece_num := board.piece_counter
-			if board.activate_prism_nova():
-				_record_decision(board, "prism_nova", nova_piece_num, "")
-			_action_queue.clear()
-			_planned_piece_ref = {}
-		"hold":
-			if board.hold_active_piece():
-				_planned_piece_ref = {}
-				_action_queue.clear()
-			else:
-				_plan_moves(board)
-		"rot_cw":
-			board.rotate_piece(1)
-		"rot_ccw":
-			board.rotate_piece(-1)
-		"lat_pos":
-			board.try_move(Vector2i(1, 0))
-		"lat_neg":
-			board.try_move(Vector2i(-1, 0))
-		"hard_drop":
-			var drop_piece_num := board.pieces_spawned
-			var drop_piece_name := str(board.active_piece.get("name", ""))
-			board.hard_drop()
-			_record_decision(board, "hard_drop", drop_piece_num, drop_piece_name)
-		_:
-			var fallback_piece_num := board.pieces_spawned
-			var fallback_piece_name := str(board.active_piece.get("name", ""))
-			board.hard_drop()
-			_record_decision(board, "hard_drop", fallback_piece_num, fallback_piece_name)
-
-
-func step(board: BattleBoard, opponent_board: BattleBoard = null) -> void:
-	if board.is_game_over or board.active_piece.is_empty():
-		return
-	var opp_snap := build_opponent_snapshot(opponent_board)
-	if prepare_step(board, opp_snap):
-		return
-	execute_step(board)
-
+# --- Perfect-Information Protocol v2 Observation Builders ---
 
 func build_opponent_snapshot(opponent_board: BattleBoard) -> Dictionary:
 	if opponent_board == null:
@@ -240,21 +202,29 @@ func build_opponent_snapshot(opponent_board: BattleBoard) -> Dictionary:
 	for h in oh:
 		osum += h
 		omax = maxi(omax, h)
+	var opp_next: Array = []
+	for np in opponent_board.next_queue:
+		opp_next.append(BattleBoard.export_piece_dict(np))
 	return {
+		"grid": opponent_board.export_grid_compact(),
+		"active_piece": BattleBoard.export_piece_dict(opponent_board.active_piece),
+		"next_queue": opp_next,
+		"hold_piece": BattleBoard.export_piece_dict(opponent_board.hold_piece),
+		"can_hold": opponent_board.can_hold,
 		"score": opponent_board.score,
 		"level": opponent_board.level,
 		"attacks_sent": opponent_board.attacks_sent,
 		"pending_garbage": opponent_board.pending_garbage,
+		"incoming_garbage": opponent_board.export_incoming_garbage(),
 		"prism_charge": opponent_board.prism_charge,
+		"combo": opponent_board.combo,
+		"b2b": opponent_board.b2b,
+		"heights": oh,
 		"max_height": omax,
 		"sum_height": osum,
 		"holes": _count_holes(opponent_board.grid),
 		"is_game_over": opponent_board.is_game_over,
 	}
-
-
-func _build_observation(board: BattleBoard, opponent_board: BattleBoard) -> Dictionary:
-	return _build_observation_from_snapshot(board, build_opponent_snapshot(opponent_board))
 
 
 func _build_observation_from_snapshot(board: BattleBoard, opp_info: Dictionary) -> Dictionary:
@@ -270,10 +240,20 @@ func _build_observation_from_snapshot(board: BattleBoard, opp_info: Dictionary) 
 		next_arr.append(BattleBoard.export_piece_dict(np))
 
 	return {
-		"protocol_version": 1,
+		"protocol_version": 2,
+		"ruleset_version": BattleBoard.RULESET_VERSION,
 		"width": GameData.GRID_WIDTH,
 		"height": GameData.GRID_HEIGHT,
-		"turn": board.pieces_spawned,
+		"turn": board.turn_count,
+		"match_state": {
+			"turn": board.turn_count,
+			"difficulty_tier": board.difficulty_tier,
+			"attack_multiplier": snappedf(board.attack_multiplier, 0.01),
+			"bedrock_rows": board.bedrock_rows,
+			"max_garbage_per_lock": board.max_garbage_per_lock,
+			"next_overdrive_in_turns": board.next_overdrive_in_turns(),
+			"next_bedrock_in_turns": board.next_bedrock_in_turns(),
+		},
 		"self": {
 			"grid": board.export_grid_compact(),
 			"active_piece": BattleBoard.export_piece_dict(board.active_piece),
@@ -282,8 +262,14 @@ func _build_observation_from_snapshot(board: BattleBoard, opp_info: Dictionary) 
 			"can_hold": board.can_hold,
 			"score": board.score,
 			"level": board.level,
+			"attacks_sent": board.attacks_sent,
 			"prism_charge": board.prism_charge,
 			"pending_garbage": board.pending_garbage,
+			"incoming_garbage": board.export_incoming_garbage(),
+			"combo": board.combo,
+			"b2b": board.b2b,
+			"bedrock_rows": board.bedrock_rows,
+			"max_garbage_per_lock": board.max_garbage_per_lock,
 			"heights": heights,
 			"max_height": max_h,
 			"sum_height": sum_h,
@@ -293,104 +279,89 @@ func _build_observation_from_snapshot(board: BattleBoard, opp_info: Dictionary) 
 	}
 
 
-func _apply_external_action(board: BattleBoard, resp: Dictionary) -> bool:
-	_action_queue.clear()
+# --- External Action Validation (v1 & v2 compatible) ---
+
+func _parse_external_action(board: BattleBoard, resp: Dictionary) -> Dictionary:
 	var action := str(resp.get("action", "place")).strip_edges().to_lower()
+
+	# Prism Nova (v1: {"action":"nova"}, v2: {"action":"nova", "element": 1..4})
 	if action == "nova" or bool(resp.get("use_nova", false)):
-		if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_blocks(board.grid) > 0:
-			_action_queue.append("nova")
-			return true
-		return false
-	if action == "hold" or bool(resp.get("use_hold", false)):
+		if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_playable_elements(board.grid) > 0:
+			var elem := 0
+			if resp.has("element"):
+				var ev = resp["element"]
+				if ev is int or ev is float:
+					var ei := int(ev)
+					if ei >= GameData.Element.SOLAR and ei <= GameData.Element.VERDANT:
+						elem = ei
+			return {"ok": true, "decision": {"type": "nova", "element": elem}}
+		return {"ok": false, "decision": {}}
+
+	# Standalone Hold (v1 compatible: engine executes hold and re-prompts within same turn)
+	if action == "hold":
 		if board.can_hold:
-			_action_queue.append("hold")
-			return true
-		return false
+			return {"ok": true, "decision": {"type": "hold"}}
+		return {"ok": false, "decision": {}}
+
 	if action != "place":
-		return false
+		return {"ok": false, "decision": {}}
+
+	var use_hold := bool(resp.get("use_hold", false))
+	var piece_to_place: Dictionary = board.active_piece
+	if use_hold:
+		if not board.can_hold:
+			return {"ok": false, "decision": {}}
+		piece_to_place = board.next_piece if board.hold_piece.is_empty() else board.hold_piece
+		if piece_to_place.is_empty():
+			return {"ok": false, "decision": {}}
 
 	var rot_val = resp.get("rot", 0)
 	if not (rot_val is int or rot_val is float):
-		return false
+		return {"ok": false, "decision": {}}
 	var rot := posmod(int(rot_val), 4)
 
 	var base_piece := {
-		"name": board.active_piece["name"],
-		"cells": board.active_piece["cells"].duplicate(true),
-		"pos": _compute_spawn_pos(board.active_piece),
+		"name": piece_to_place["name"],
+		"cells": piece_to_place["cells"].duplicate(true),
+		"pos": _compute_spawn_pos(piece_to_place),
 	}
 	var rot_piece := _rotated_piece(base_piece, rot)
 	var spawn_pos := _compute_spawn_pos(rot_piece)
 
-	var lat_steps := 0
+	var target_x := spawn_pos.x
 	if resp.has("x"):
 		var xv = resp["x"]
 		if not (xv is int or xv is float):
-			return false
-		lat_steps = int(xv) - spawn_pos.x
+			return {"ok": false, "decision": {}}
+		target_x = int(xv)
 	elif resp.has("lat_steps"):
 		var lv = resp["lat_steps"]
 		if not (lv is int or lv is float):
-			return false
-		lat_steps = int(lv)
+			return {"ok": false, "decision": {}}
+		target_x = spawn_pos.x + int(lv)
 	else:
-		return false
+		return {"ok": false, "decision": {}}
 
-	var target_pos := spawn_pos + Vector2i(lat_steps, 0)
+	var target_pos := Vector2i(target_x, spawn_pos.y)
 	if not BattleBoard.check_piece_valid(board.grid, rot_piece, target_pos):
-		return false
+		return {"ok": false, "decision": {}}
 
-	_queue_placement_moves(rot, lat_steps)
-	return true
-
-
-func _queue_placement_moves(rot: int, lat_steps: int) -> void:
-	if rot == 1:
-		_action_queue.append("rot_cw")
-	elif rot == 2:
-		_action_queue.append("rot_cw")
-		_action_queue.append("rot_cw")
-	elif rot == 3:
-		_action_queue.append("rot_ccw")
-
-	if lat_steps > 0:
-		for _i in range(lat_steps):
-			_action_queue.append("lat_pos")
-	elif lat_steps < 0:
-		for _i in range(-lat_steps):
-			_action_queue.append("lat_neg")
-
-	_action_queue.append("hard_drop")
+	return {
+		"ok": true,
+		"decision": {
+			"type": "place",
+			"rot": rot,
+			"x": target_x,
+			"use_hold": use_hold,
+		},
+	}
 
 
-func _record_decision(board: BattleBoard, action_name: String, piece_num: int, piece_name: String) -> void:
-	var heights := _compute_heights(board.grid)
-	var sum_h := 0
-	var max_h := 0
-	for h in heights:
-		sum_h += h
-		max_h = maxi(max_h, h)
-	decisions.append({
-		"action": action_name,
-		"source": _last_source,
-		"think_ms": snappedf(_last_think_ms, 0.01),
-		"piece": piece_num,
-		"piece_name": piece_name,
-		"score": board.score,
-		"level": board.level,
-		"clears": board.total_clears,
-		"attacks": board.attacks_sent,
-		"blocks": _count_blocks(board.grid),
-		"max_height": max_h,
-		"sum_height": sum_h,
-		"holes": _count_holes(board.grid),
-		"garbage_pending": board.pending_garbage,
-	})
+# --- Built-in Weight Heuristic Planner (Atomic Lockstep) ---
 
-
-func _plan_moves(board: BattleBoard) -> void:
-	_action_queue.clear()
-	_planned_piece_ref = board.active_piece
+func _plan_builtin_decision(board: BattleBoard) -> Dictionary:
+	if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_playable_elements(board.grid) >= clampi(int(_w("nova_min_blocks", 12)), 1, 200):
+		return {"type": "nova", "element": 0}
 
 	var best_eval := _find_best_placement(board.grid, board.active_piece)
 	var use_hold := false
@@ -399,21 +370,23 @@ func _plan_moves(board: BattleBoard) -> void:
 		var hold_candidate: Dictionary = board.next_piece if board.hold_piece.is_empty() else board.hold_piece
 		if not hold_candidate.is_empty():
 			var hold_eval := _find_best_placement(board.grid, hold_candidate)
-			if hold_eval["score"] > best_eval["score"] + _w("hold_bonus_threshold", 12.0):
+			if bool(hold_eval["valid"]) and (not bool(best_eval["valid"]) or float(hold_eval["score"]) > float(best_eval["score"]) + _w("hold_bonus_threshold", 12.0)):
 				use_hold = true
 				best_eval = hold_eval
 
-	if use_hold:
-		_action_queue.append("hold")
-		return
-
-	_queue_placement_moves(int(best_eval["rot"]), int(best_eval["lat_steps"]))
+	return {
+		"type": "place",
+		"rot": int(best_eval["rot"]),
+		"x": int(best_eval["x"]),
+		"use_hold": use_hold,
+	}
 
 
 func _find_best_placement(g: Array, piece: Dictionary) -> Dictionary:
 	var best_score := -1e18
 	var best_rot := 0
-	var best_lat := 0
+	var best_x := int(GameData.GRID_WIDTH / 2) - 1
+	var found_valid := false
 
 	var base_piece := {
 		"name": piece["name"],
@@ -421,14 +394,15 @@ func _find_best_placement(g: Array, piece: Dictionary) -> Dictionary:
 		"pos": _compute_spawn_pos(piece),
 	}
 
-	var lr := clampi(int(_w("lat_range", 5.0)), 1, 9)
+	var lr := clampi(int(_w("lat_range", 6.0)), 1, 9)
 	for r in range(4):
 		var rot_piece := _rotated_piece(base_piece, r)
 		var spawn_pos: Vector2i = _compute_spawn_pos(rot_piece)
 		rot_piece["pos"] = spawn_pos
 
 		for lat_delta in range(-lr, lr + 1):
-			var test_pos := spawn_pos + Vector2i(lat_delta, 0)
+			var test_x := spawn_pos.x + lat_delta
+			var test_pos := Vector2i(test_x, spawn_pos.y)
 			if not BattleBoard.check_piece_valid(g, rot_piece, test_pos):
 				continue
 
@@ -437,15 +411,17 @@ func _find_best_placement(g: Array, piece: Dictionary) -> Dictionary:
 				drop_pos += Vector2i(0, 1)
 
 			var val := _evaluate_placement(g, rot_piece, drop_pos)
-			if val > best_score:
+			if not found_valid or val > best_score:
+				found_valid = true
 				best_score = val
 				best_rot = r
-				best_lat = lat_delta
+				best_x = test_x
 
 	return {
+		"valid": found_valid,
 		"score": best_score,
 		"rot": best_rot,
-		"lat_steps": best_lat,
+		"x": best_x,
 	}
 
 
@@ -568,6 +544,18 @@ func _count_blocks(g: Array) -> int:
 		for x in range(GameData.GRID_WIDTH):
 			if g[y][x] != null:
 				count += 1
+	return count
+
+
+func _count_playable_elements(g: Array) -> int:
+	var count := 0
+	for y in range(GameData.GRID_HEIGHT):
+		for x in range(GameData.GRID_WIDTH):
+			var c = g[y][x]
+			if c != null:
+				var e: int = int(c["element"])
+				if e >= GameData.Element.SOLAR and e <= GameData.Element.VERDANT:
+					count += 1
 	return count
 
 

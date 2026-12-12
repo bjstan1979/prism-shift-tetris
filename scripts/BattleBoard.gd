@@ -1,14 +1,23 @@
 class_name BattleBoard
 extends RefCounted
 
-const NEXT_QUEUE_SIZE: int = 3
-# Progressive time-based difficulty curve (driven by deterministic sim_elapsed seconds):
-const OVERDRIVE_START_SIM_SEC: float = 30.0
-const OVERDRIVE_STEP_SIM_SEC: float = 20.0
-const OVERDRIVE_STEP_MULT: float = 0.35
-const OVERDRIVE_MAX_MULT: float = 4.0
-const BEDROCK_START_SIM_SEC: float = 60.0
-const BEDROCK_INTERVAL_SIM_SEC: float = 8.0
+# Pro Competitive Arena Ruleset (v2):
+# - 100% deterministic turn-based lockstep (zero FPS/delta drift)
+# - Isolated 9-bag shape + 12-bag balanced element-pair RNG (zero piece desync or drought)
+# - Clean, deterministic, fully-observable incoming garbage waves [{lines, gap}]
+# - Additive pro attack formula (Lines + Resonance + Chain + Purge + Combo + B2B + Perfect Clear)
+# - Tactical targeted Prism Nova (element 1..4 selectable) with balanced charge rate
+
+const RULESET_VERSION: int = 2
+const NEXT_QUEUE_SIZE: int = 6
+
+# Deterministic turn-based difficulty curve (replaces wall-clock sim_elapsed):
+const OVERDRIVE_START_TURN: int = 60
+const OVERDRIVE_STEP_TURN: int = 30
+const OVERDRIVE_STEP_MULT: float = 0.25
+const OVERDRIVE_MAX_MULT: float = 3.0
+const BEDROCK_START_TURN: int = 120
+const BEDROCK_INTERVAL_TURN: int = 15
 const BASE_MAX_GARBAGE_PER_LOCK: int = 4
 const CAP_MAX_GARBAGE_PER_LOCK: int = 10
 
@@ -24,17 +33,24 @@ var gravity_dir: int = GameData.GravityDir.DOWN
 
 var piece_counter: int = 0
 var pieces_spawned: int = 0
+var turn_count: int = 0
 var score: int = 0
 var level: int = 1
 var total_clears: int = 0
 var best_chain: int = 0
+var combo: int = 0
+var max_combo: int = 0
+var b2b: int = 0
+var max_b2b: int = 0
+var perfect_clears: int = 0
 var prism_charge: int = 0
 var attacks_sent: int = 0
 var pending_garbage: int = 0
+var incoming_garbage: Array = []  # Array of {"lines": int, "gap": int}
 var garbage_received_total: int = 0
 var garbage_canceled_total: int = 0
 var nova_activations: int = 0
-var sim_elapsed: float = 0.0
+var sim_elapsed: float = 0.0  # Kept for legacy report compatibility (= float(turn_count))
 var difficulty_tier: int = 0
 var attack_multiplier: float = 1.0
 var bedrock_rows: int = 0
@@ -44,14 +60,25 @@ var is_game_over: bool = false
 var status_text: String = "READY"
 var status_color: Color = Color(0.65, 0.85, 1.0)
 
-var _rng := RandomNumberGenerator.new()
+# Strictly isolated deterministic RNG streams:
+# _piece_rng is NEVER consumed by garbage or anything else -> both sides get identical piece k.
+var _piece_rng := RandomNumberGenerator.new()
+var _garbage_rng := RandomNumberGenerator.new()
+var _shape_bag: Array[int] = []
+var _elem_pair_bag: Array = []
+var _last_garbage_gap: int = -1
 
 # Visual/audio event queues drained by Battle.gd
 var events: Array = []
 
 
 func reset(seed_value: int) -> void:
-	_rng.seed = seed_value
+	_piece_rng.seed = seed_value
+	_garbage_rng.seed = int(seed_value) ^ 0x5F3759DF
+	_shape_bag.clear()
+	_elem_pair_bag.clear()
+	_last_garbage_gap = -1
+
 	grid.clear()
 	for _y in range(GameData.GRID_HEIGHT):
 		var row: Array = []
@@ -61,13 +88,20 @@ func reset(seed_value: int) -> void:
 	gravity_dir = GameData.GravityDir.DOWN
 	piece_counter = 0
 	pieces_spawned = 0
+	turn_count = 0
 	score = 0
 	level = 1
 	total_clears = 0
 	best_chain = 0
+	combo = 0
+	max_combo = 0
+	b2b = 0
+	max_b2b = 0
+	perfect_clears = 0
 	prism_charge = 0
 	attacks_sent = 0
 	pending_garbage = 0
+	incoming_garbage.clear()
 	garbage_received_total = 0
 	garbage_canceled_total = 0
 	nova_activations = 0
@@ -89,28 +123,53 @@ func reset(seed_value: int) -> void:
 	spawn_next_piece()
 
 
-func _generate_piece() -> Dictionary:
-	piece_counter += 1
-	var shape_def: Dictionary = GameData.SHAPES[_rng.randi() % GameData.SHAPES.size()]
-	var raw_cells: Array = shape_def["cells"]
+func _refill_shape_bag() -> void:
+	_shape_bag.clear()
+	for i in range(GameData.SHAPES.size()):
+		_shape_bag.append(i)
+	for i in range(_shape_bag.size() - 1, 0, -1):
+		var j := _piece_rng.randi_range(0, i)
+		var tmp: int = _shape_bag[i]
+		_shape_bag[i] = _shape_bag[j]
+		_shape_bag[j] = tmp
 
+
+func _refill_elem_pair_bag() -> void:
+	# All 12 ordered distinct pairs of the 4 elements -> exact uniform element balance every 12 pieces.
+	_elem_pair_bag.clear()
 	var elems := [
 		GameData.Element.SOLAR,
 		GameData.Element.FROST,
 		GameData.Element.PULSE,
 		GameData.Element.VERDANT,
 	]
-	for i in range(elems.size() - 1, 0, -1):
-		var j := _rng.randi_range(0, i)
-		var tmp: int = elems[i]
-		elems[i] = elems[j]
-		elems[j] = tmp
+	for a in elems:
+		for b in elems:
+			if a != b:
+				_elem_pair_bag.append([a, b])
+	for i in range(_elem_pair_bag.size() - 1, 0, -1):
+		var j := _piece_rng.randi_range(0, i)
+		var tmp = _elem_pair_bag[i]
+		_elem_pair_bag[i] = _elem_pair_bag[j]
+		_elem_pair_bag[j] = tmp
 
-	var primary: int = elems[0]
-	var secondary: int = elems[1]
+
+func _generate_piece() -> Dictionary:
+	piece_counter += 1
+	if _shape_bag.is_empty():
+		_refill_shape_bag()
+	var shape_idx: int = _shape_bag.pop_back()
+	var shape_def: Dictionary = GameData.SHAPES[shape_idx]
+	var raw_cells: Array = shape_def["cells"]
+
+	if _elem_pair_bag.is_empty():
+		_refill_elem_pair_bag()
+	var pair: Array = _elem_pair_bag.pop_back()
+	var primary: int = int(pair[0])
+	var secondary: int = int(pair[1])
 
 	var has_catalyst := (piece_counter % 5 == 0)
-	var cat_index := _rng.randi() % raw_cells.size() if has_catalyst else -1
+	var cat_index := _piece_rng.randi() % raw_cells.size() if has_catalyst else -1
 
 	var cells: Array = []
 	for i in range(raw_cells.size()):
@@ -252,12 +311,154 @@ func hard_drop() -> void:
 	_lock_active_piece()
 
 
-func update_difficulty(new_sim_elapsed: float) -> void:
+# Atomic lockstep placement: rotates active_piece to `rot` CW, positions at column `target_x`,
+# hard-drops straight down, resolves reactions & self-cancellation, and returns outgoing net attack.
+# Caller (Battle.gd) handles simultaneous mid-air clash, existing garbage rise, new garbage queue, and spawn.
+func execute_place_and_resolve(rot: int, target_x: int) -> Dictionary:
+	if is_game_over or active_piece.is_empty():
+		return {"ok": false, "net_attack": 0, "piece_name": "", "piece_num": pieces_spawned}
+
+	var r := posmod(rot, 4)
+	var rot_cells: Array = []
+	var min_y := 999
+	for c in active_piece["cells"]:
+		var o: Vector2i = c["offset"]
+		for _i in range(r):
+			o = GameData.rotate_offset_cw(o)
+		min_y = mini(min_y, o.y)
+		rot_cells.append({
+			"offset": o,
+			"element": c["element"],
+			"catalyst": c["catalyst"],
+		})
+
+	var rot_piece := {
+		"name": active_piece["name"],
+		"cells": rot_cells,
+		"pos": Vector2i(target_x, -min_y),
+	}
+
+	if not check_piece_valid(grid, rot_piece, rot_piece["pos"]):
+		return {"ok": false, "net_attack": 0, "piece_name": str(active_piece.get("name", "")), "piece_num": pieces_spawned}
+
+	var drop_pos: Vector2i = rot_piece["pos"]
+	var steps := 0
+	while check_piece_valid(grid, rot_piece, drop_pos + Vector2i(0, 1)):
+		drop_pos += Vector2i(0, 1)
+		steps += 1
+	rot_piece["pos"] = drop_pos
+	active_piece = rot_piece
+	score += steps * 2
+
+	var piece_name := str(active_piece.get("name", ""))
+	var piece_num := pieces_spawned
+
+	for c in active_piece["cells"]:
+		var p: Vector2i = active_piece["pos"] + c["offset"]
+		if in_bounds(p):
+			grid[p.y][p.x] = {
+				"element": c["element"],
+				"catalyst": c["catalyst"],
+			}
+	events.append({"type": "sfx", "key": "lock"})
+	events.append({"type": "shake", "strength": 3.5, "duration": 0.08})
+
+	cascade_grid(grid, GameData.GravityDir.DOWN)
+	var raw_attack := _resolve_board_reactions(true)
+	var net_attack := _cancel_self_and_scale(raw_attack)
+	return {
+		"ok": true,
+		"net_attack": net_attack,
+		"piece_name": piece_name,
+		"piece_num": piece_num,
+	}
+
+
+# Atomic lockstep Prism Nova: optionally targets a specific element (1..4); 0 = auto most frequent.
+func execute_nova_and_resolve(target_element: int = 0) -> Dictionary:
+	if is_game_over or prism_charge < GameData.MAX_PRISM_CHARGE:
+		return {"ok": false, "net_attack": 0, "element": 0, "removed": 0}
+
+	var counts: Dictionary = {}
+	for y in range(GameData.GRID_HEIGHT):
+		for x in range(GameData.GRID_WIDTH):
+			var c = grid[y][x]
+			if c != null:
+				var e: int = int(c["element"])
+				if e >= GameData.Element.SOLAR and e <= GameData.Element.VERDANT:
+					counts[e] = counts.get(e, 0) + 1
+
+	if counts.is_empty():
+		return {"ok": false, "net_attack": 0, "element": 0, "removed": 0}
+
+	var chosen_elem := 0
+	if target_element >= GameData.Element.SOLAR and target_element <= GameData.Element.VERDANT and counts.has(target_element):
+		chosen_elem = target_element
+	else:
+		var max_count := -1
+		for e in [GameData.Element.SOLAR, GameData.Element.FROST, GameData.Element.PULSE, GameData.Element.VERDANT]:
+			var cnt: int = int(counts.get(e, 0))
+			if cnt > max_count:
+				max_count = cnt
+				chosen_elem = e
+
+	prism_charge = 0
+	nova_activations += 1
+	var removed := 0
+	for y in range(GameData.GRID_HEIGHT):
+		for x in range(GameData.GRID_WIDTH):
+			if grid[y][x] != null and int(grid[y][x]["element"]) == chosen_elem:
+				events.append({"type": "burst", "pos": Vector2i(x, y), "element": chosen_elem, "count": 10})
+				grid[y][x] = null
+				removed += 1
+
+	var bonus := removed * 60 * level
+	score += bonus
+	status_text = "PRISM NOVA (%s)!" % str(GameData.ELEMENT_NAMES.get(chosen_elem, ""))
+	status_color = Color(1.0, 1.0, 0.55)
+	events.append({"type": "sfx", "key": "nova"})
+	events.append({"type": "shake", "strength": 8.0, "duration": 0.18})
+	events.append({"type": "popup", "pos": Vector2(5.0, 8.0), "text": "PRISM NOVA! +%d" % bonus, "color": Color(1.0, 1.0, 0.6)})
+
+	cascade_grid(grid, GameData.GravityDir.DOWN)
+	# Nova base attack = 1 + any cascade reaction attacks it triggers
+	var raw_attack := _resolve_board_reactions(false) + 1
+	var net_attack := _cancel_self_and_scale(raw_attack)
+	return {
+		"ok": true,
+		"net_attack": net_attack,
+		"element": chosen_elem,
+		"removed": removed,
+	}
+
+
+func record_outgoing_attack(net_attack: int) -> void:
+	if net_attack <= 0:
+		return
+	attacks_sent += net_attack
+	events.append({"type": "attack", "amount": net_attack})
+
+
+func record_clash_cancel(amount: int) -> void:
+	if amount <= 0:
+		return
+	garbage_canceled_total += amount
+	events.append({
+		"type": "popup",
+		"pos": Vector2(5.0, 5.0),
+		"text": "CLASH -%d!" % amount,
+		"color": Color(0.55, 0.90, 1.0),
+	})
+
+
+func update_difficulty_turn(new_turn: int) -> void:
 	if is_game_over:
 		return
-	sim_elapsed = maxf(0.0, new_sim_elapsed)
-	if sim_elapsed >= OVERDRIVE_START_SIM_SEC:
-		var new_tier := 1 + int((sim_elapsed - OVERDRIVE_START_SIM_SEC) / OVERDRIVE_STEP_SIM_SEC)
+	turn_count = maxi(0, new_turn)
+	sim_elapsed = float(turn_count)
+
+	if turn_count >= OVERDRIVE_START_TURN:
+		var new_tier := 1 + int((turn_count - OVERDRIVE_START_TURN) / OVERDRIVE_STEP_TURN)
 		if new_tier != difficulty_tier:
 			difficulty_tier = new_tier
 			attack_multiplier = minf(OVERDRIVE_MAX_MULT, 1.0 + float(difficulty_tier) * OVERDRIVE_STEP_MULT)
@@ -268,13 +469,38 @@ func update_difficulty(new_sim_elapsed: float) -> void:
 				"text": "OVERDRIVE x%.2f!" % attack_multiplier,
 				"color": Color(1.0, 0.72, 0.25),
 			})
-	if sim_elapsed >= BEDROCK_START_SIM_SEC:
+
+	if turn_count >= BEDROCK_START_TURN:
 		var target_bedrock := mini(
-			GameData.GRID_HEIGHT - 1,
-			1 + int((sim_elapsed - BEDROCK_START_SIM_SEC) / BEDROCK_INTERVAL_SIM_SEC)
+			GameData.GRID_HEIGHT - 2,
+			1 + int((turn_count - BEDROCK_START_TURN) / BEDROCK_INTERVAL_TURN)
 		)
 		while bedrock_rows < target_bedrock and not is_game_over:
 			push_bedrock_row()
+
+
+func update_difficulty(new_sim_elapsed: float) -> void:
+	# Compatibility wrapper for callers passing float elapsed.
+	update_difficulty_turn(int(new_sim_elapsed))
+
+
+func next_overdrive_in_turns() -> int:
+	if attack_multiplier >= OVERDRIVE_MAX_MULT:
+		return -1
+	if turn_count < OVERDRIVE_START_TURN:
+		return OVERDRIVE_START_TURN - turn_count
+	var next_tier := difficulty_tier + 1
+	var target_turn := OVERDRIVE_START_TURN + (next_tier - 1) * OVERDRIVE_STEP_TURN
+	return maxi(1, target_turn - turn_count)
+
+
+func next_bedrock_in_turns() -> int:
+	if bedrock_rows >= GameData.GRID_HEIGHT - 2:
+		return -1
+	if turn_count < BEDROCK_START_TURN:
+		return BEDROCK_START_TURN - turn_count
+	var target_turn := BEDROCK_START_TURN + bedrock_rows * BEDROCK_INTERVAL_TURN
+	return maxi(1, target_turn - turn_count)
 
 
 func push_bedrock_row() -> void:
@@ -306,14 +532,14 @@ func push_bedrock_row() -> void:
 		_trigger_game_over()
 
 
-func _emit_attack_with_cancellation(raw_attack: int) -> void:
+func _cancel_self_and_scale(raw_attack: int) -> int:
 	if raw_attack <= 0:
-		return
+		return 0
 	var scaled_attack := int(ceil(float(raw_attack) * attack_multiplier))
 	var net_attack := scaled_attack
 	if pending_garbage > 0:
 		var canceled := mini(net_attack, pending_garbage)
-		pending_garbage -= canceled
+		_consume_incoming_garbage_front(canceled)
 		garbage_canceled_total += canceled
 		net_attack -= canceled
 		if canceled > 0:
@@ -323,9 +549,34 @@ func _emit_attack_with_cancellation(raw_attack: int) -> void:
 				"text": "COUNTER -%d!" % canceled,
 				"color": Color(0.45, 0.95, 0.85),
 			})
+	return net_attack
+
+
+func _consume_incoming_garbage_front(amount: int) -> void:
+	var rem := amount
+	while rem > 0 and not incoming_garbage.is_empty():
+		var wave: Dictionary = incoming_garbage[0]
+		var wlines: int = int(wave["lines"])
+		if wlines <= rem:
+			rem -= wlines
+			incoming_garbage.pop_front()
+		else:
+			wave["lines"] = wlines - rem
+			rem = 0
+	_recompute_pending_garbage()
+
+
+func _recompute_pending_garbage() -> void:
+	var total := 0
+	for w in incoming_garbage:
+		total += int(w["lines"])
+	pending_garbage = total
+
+
+func _emit_attack_with_cancellation(raw_attack: int) -> void:
+	var net_attack := _cancel_self_and_scale(raw_attack)
 	if net_attack > 0:
-		attacks_sent += net_attack
-		events.append({"type": "attack", "amount": net_attack})
+		record_outgoing_attack(net_attack)
 
 
 func _lock_active_piece() -> void:
@@ -338,22 +589,33 @@ func _lock_active_piece() -> void:
 			}
 	events.append({"type": "sfx", "key": "lock"})
 	cascade_grid(grid, GameData.GravityDir.DOWN)
-	var attack := _resolve_board_reactions()
+	var attack := _resolve_board_reactions(true)
 	_emit_attack_with_cancellation(attack)
 	if pending_garbage > 0:
-		_apply_pending_garbage()
+		apply_existing_garbage()
 	if not is_game_over:
 		spawn_next_piece()
 
 
 func tick_shift_warning(_delta: float) -> bool:
-	# Classic downward gravity only; kept for API compatibility.
 	return false
 
 
-func _resolve_board_reactions() -> int:
+func _is_playable_board_empty() -> bool:
+	var playable_bottom := GameData.GRID_HEIGHT - bedrock_rows
+	for y in range(playable_bottom):
+		for x in range(GameData.GRID_WIDTH):
+			if grid[y][x] != null:
+				return false
+	return true
+
+
+func _resolve_board_reactions(update_combo_on_miss: bool = true) -> int:
 	var chain_depth := 0
 	var total_attack := 0
+	var total_lines_this_turn := 0
+	var any_purged := false
+
 	while true:
 		var res := find_clears(grid, GameData.GravityDir.DOWN)
 		var to_clear: Dictionary = res["to_clear"]
@@ -362,6 +624,7 @@ func _resolve_board_reactions() -> int:
 		var purged: bool = res["purged"]
 
 		if purged:
+			any_purged = true
 			events.append({"type": "popup", "pos": Vector2(5.0, 5.5), "text": "PRISM PURGE!", "color": Color(1.0, 0.95, 0.45)})
 
 		if to_clear.is_empty():
@@ -369,6 +632,7 @@ func _resolve_board_reactions() -> int:
 
 		chain_depth += 1
 		best_chain = maxi(best_chain, chain_depth)
+		total_lines_this_turn += line_count
 		var cleared_count := to_clear.size()
 		total_clears += cleared_count
 
@@ -382,15 +646,25 @@ func _resolve_board_reactions() -> int:
 
 		var pts := (cleared_count * 25 + line_count * 120 + resonance_groups * 60) * chain_depth * level
 		score += pts
-		prism_charge = mini(GameData.MAX_PRISM_CHARGE, prism_charge + cleared_count * 3 + chain_depth * 8)
+		# Balanced strategic charge rate (~15-25 turns per Nova)
+		prism_charge = mini(GameData.MAX_PRISM_CHARGE, prism_charge + cleared_count * 1 + chain_depth * 4)
 		level = 1 + int(total_clears / 32)
 
+		# Additive Pro Attack Formula (no elif swallowing!)
+		var step_atk := 0
+		if line_count == 2:
+			step_atk += 1
+		elif line_count == 3:
+			step_atk += 3
+		elif line_count >= 4:
+			step_atk += 5
+		if resonance_groups > 0:
+			step_atk += resonance_groups
 		if chain_depth >= 2:
-			total_attack += chain_depth
-		elif line_count >= 2:
-			total_attack += line_count - 1
-		elif purged:
-			total_attack += 1
+			step_atk += chain_depth * 2 - 1
+		if purged:
+			step_atk += 2
+		total_attack += step_atk
 
 		var avg_pos := sum_pos / float(maxi(cleared_count, 1))
 		if chain_depth > 1:
@@ -411,69 +685,79 @@ func _resolve_board_reactions() -> int:
 		else:
 			events.append({"type": "combo", "depth": chain_depth})
 
-		events.append({"type": "shake", "strength": 5.5 + float(chain_depth) * 1.4, "duration": 0.15})
+		events.append({"type": "shake", "strength": 5.0 + float(chain_depth) * 1.4, "duration": 0.14})
 		cascade_grid(grid, GameData.GravityDir.DOWN)
+
+	# Turn-level pro bonuses: Combo (REN), Back-to-Back (B2B), Perfect Clear (All Clear)
+	if chain_depth > 0:
+		combo += 1
+		max_combo = maxi(max_combo, combo)
+		if combo >= 2:
+			total_attack += mini(combo - 1, 4)
+
+		var is_heavy := (total_lines_this_turn >= 2) or (chain_depth >= 2) or any_purged
+		if is_heavy:
+			if b2b > 0:
+				total_attack += 1
+			b2b += 1
+			max_b2b = maxi(max_b2b, b2b)
+		else:
+			b2b = 0
+
+		if _is_playable_board_empty():
+			perfect_clears += 1
+			total_attack += 6
+			score += 5000 * level
+			events.append({
+				"type": "popup",
+				"pos": Vector2(5.0, 7.0),
+				"text": "PERFECT CLEAR! +6",
+				"color": Color(1.0, 0.95, 0.35),
+			})
+	elif update_combo_on_miss:
+		combo = 0
 
 	return total_attack
 
 
-func activate_prism_nova() -> bool:
-	if is_game_over or prism_charge < GameData.MAX_PRISM_CHARGE:
+func activate_prism_nova(target_element: int = 0) -> bool:
+	var res := execute_nova_and_resolve(target_element)
+	if not bool(res["ok"]):
 		return false
-
-	var counts: Dictionary = {}
-	for y in range(GameData.GRID_HEIGHT):
-		for x in range(GameData.GRID_WIDTH):
-			var c = grid[y][x]
-			if c != null and int(c["element"]) != GameData.Element.GARBAGE and int(c["element"]) != GameData.Element.BEDROCK:
-				var e: int = c["element"]
-				counts[e] = counts.get(e, 0) + 1
-
-	if counts.is_empty():
-		return false
-
-	var target_elem := GameData.Element.SOLAR
-	var max_count := -1
-	for e in counts.keys():
-		if counts[e] > max_count:
-			max_count = counts[e]
-			target_elem = e
-
-	prism_charge = 0
-	nova_activations += 1
-	var removed := 0
-	for y in range(GameData.GRID_HEIGHT):
-		for x in range(GameData.GRID_WIDTH):
-			if grid[y][x] != null and grid[y][x]["element"] == target_elem:
-				events.append({"type": "burst", "pos": Vector2i(x, y), "element": target_elem, "count": 10})
-				grid[y][x] = null
-				removed += 1
-
-	var bonus := removed * 60 * level
-	score += bonus
-	status_text = "PRISM NOVA!"
-	status_color = Color(1.0, 1.0, 0.55)
-	events.append({"type": "sfx", "key": "nova"})
-	events.append({"type": "shake", "strength": 9.0, "duration": 0.22})
-	events.append({"type": "popup", "pos": Vector2(5.0, 8.0), "text": "PRISM NOVA! +%d" % bonus, "color": Color(1.0, 1.0, 0.6)})
-
-	cascade_grid(grid, GameData.GravityDir.DOWN)
-	var attack := _resolve_board_reactions() + 2
-	_emit_attack_with_cancellation(attack)
+	var net_atk := int(res["net_attack"])
+	if net_atk > 0:
+		record_outgoing_attack(net_atk)
 	return true
 
 
-func queue_garbage(amount: int) -> void:
+func _next_deterministic_garbage_gap() -> int:
+	# Clean wave gap column from isolated _garbage_rng; avoids repeating the exact same column back-to-back.
+	var gap := _garbage_rng.randi() % GameData.GRID_WIDTH
+	if gap == _last_garbage_gap:
+		gap = (gap + 1 + (_garbage_rng.randi() % (GameData.GRID_WIDTH - 1))) % GameData.GRID_WIDTH
+	_last_garbage_gap = gap
+	return gap
+
+
+func queue_garbage(amount: int, gap_override: int = -1) -> void:
 	if is_game_over or amount <= 0:
 		return
-	pending_garbage += amount
+	var gap := gap_override if (gap_override >= 0 and gap_override < GameData.GRID_WIDTH) else _next_deterministic_garbage_gap()
+	incoming_garbage.append({"lines": amount, "gap": gap})
+	_recompute_pending_garbage()
 	garbage_received_total += amount
 
 
-func _apply_pending_garbage() -> void:
-	var count := mini(pending_garbage, max_garbage_per_lock)
-	pending_garbage -= count
-	if count <= 0:
+func export_incoming_garbage() -> Array:
+	var out: Array = []
+	for w in incoming_garbage:
+		out.append({"lines": int(w["lines"]), "gap": int(w["gap"])})
+	return out
+
+
+func apply_existing_garbage() -> void:
+	var budget := mini(pending_garbage, max_garbage_per_lock)
+	if budget <= 0:
 		return
 
 	var insert_y := GameData.GRID_HEIGHT - 1 - bedrock_rows
@@ -483,24 +767,32 @@ func _apply_pending_garbage() -> void:
 
 	var added := 0
 	var topped_out := false
-	for _i in range(count):
-		# Check if top row already has blocks that would overflow out of bounds
-		for x in range(GameData.GRID_WIDTH):
-			if grid[0][x] != null:
-				topped_out = true
-				break
-		# Shift playable rows above bedrock up by 1
-		for y in range(1, insert_y + 1):
+	while budget > 0 and not incoming_garbage.is_empty():
+		var wave: Dictionary = incoming_garbage[0]
+		var wlines: int = int(wave["lines"])
+		var gap: int = int(wave["gap"])
+		var take := mini(budget, wlines)
+		for _i in range(take):
 			for x in range(GameData.GRID_WIDTH):
-				grid[y - 1][x] = grid[y][x]
-		# Fill row directly above bedrock except 1 random gap with neutral garbage blocks
-		var gap := _rng.randi() % GameData.GRID_WIDTH
-		for x in range(GameData.GRID_WIDTH):
-			if x == gap:
-				grid[insert_y][x] = null
-			else:
-				grid[insert_y][x] = {"element": GameData.Element.GARBAGE, "catalyst": false}
-		added += 1
+				if grid[0][x] != null:
+					topped_out = true
+					break
+			for y in range(1, insert_y + 1):
+				for x in range(GameData.GRID_WIDTH):
+					grid[y - 1][x] = grid[y][x]
+			for x in range(GameData.GRID_WIDTH):
+				if x == gap:
+					grid[insert_y][x] = null
+				else:
+					grid[insert_y][x] = {"element": GameData.Element.GARBAGE, "catalyst": false}
+			added += 1
+		budget -= take
+		if take >= wlines:
+			incoming_garbage.pop_front()
+		else:
+			wave["lines"] = wlines - take
+
+	_recompute_pending_garbage()
 
 	if added > 0:
 		status_text = "GARBAGE +%d!" % added
@@ -553,7 +845,7 @@ func get_active_cells() -> Array:
 
 
 func export_grid_compact() -> Array:
-	# 20x10 matrix: 0=empty, 1..4=element, 11..14=element+catalyst
+	# 20x10 matrix: 0=empty, 1..4=element, 5=garbage, 6=bedrock, 11..14=element+catalyst
 	var mat: Array = []
 	for y in range(GameData.GRID_HEIGHT):
 		var row: Array = []

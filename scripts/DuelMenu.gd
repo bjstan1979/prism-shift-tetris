@@ -188,7 +188,7 @@ func _build_ui() -> void:
 	center.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "10x20 Classic Gravity Arena  •  Import JSON Weights or Programmable Python Agents  •  BO5 Multi-Seed Series"
+	sub.text = "10x20 Zero-Luck Lockstep Arena  •  Protocol v2 Perfect Info  •  Balanced 9-Bag  •  BO5 Multi-Seed Series"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.add_theme_font_size_override("font_size", 13)
