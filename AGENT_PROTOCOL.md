@@ -4,14 +4,16 @@ Prism Shift Pro Arena (10×20 Zero-Luck Lockstep Engine, BO5 Multi-Seed Series) 
 1. **JSON Weight Strategies** (`strategies/*.json`): Built-in 1-ply heuristic scorer.
 2. **Programmable External Agents** (`.py` script or `.json` script manifest): Any language or algorithm communicating over persistent **NDJSON (Newline-Delimited JSON) via stdin / stdout**.
 
-> **Backward Compatibility**: Protocol v2 is 100% backward-compatible with v1 agents. Existing v1 bots (`place`, `hold`, `nova`) run with zero changes.
+> **Trust boundary** — A Python file or a JSON manifest with `"type": "script"` runs a local program with your account's privileges. Only run trusted programs and manifests. For third-party submissions, use an isolated environment. The menu shows the command and retains the selected configuration for the series. The program files themselves remain external. Use Reload to pick up JSON changes.
+
+Protocol v2 accepts the v1 `place`, `hold` and `nova` actions, including integer `lat_steps` relative to the spawn column and the `use_nova` flag.
 
 ## Zero-Luck Pro Competitive Ruleset (v2)
 
 1. **Deterministic Lockstep Turns**:
    - Both agents observe exact pre-turn snapshots and act simultaneously each turn.
    - Zero frame-rate / `delta` / speed-multiplier drift and zero corner-placement travel penalty: placing at column `0` or `9` has identical tempo to column `4`.
-   - Same seed produces **100% bit-identical** outcomes across GUI (`1x`/`2x`/`4x`), headless CLI, and side swaps.
+   - Given the same seed and the same accepted actions, board resolution is independent of playback speed. Agent timing, fallbacks and report timestamps can vary.
 2. **Isolated Balanced Bag RNG**:
    - Piece generation uses a dedicated `_piece_rng` completely isolated from garbage.
    - **9-Bag shapes** (all 9 polyominoes per bag) + **12-Bag ordered element pairs** (all 4 elements balanced uniformly every 12 pieces). Both players always receive the exact same `k`-th piece regardless of garbage or holds.
@@ -27,7 +29,7 @@ Prism Shift Pro Arena (10×20 Zero-Luck Lockstep Engine, BO5 Multi-Seed Series) 
    - **Catalyst Purge**: `+2` (additive with lines/chains!)
    - **Combo (REN)**: consecutive clearing turns add `min(combo - 1, 4)`
    - **Back-to-Back (B2B)**: consecutive heavy clears (2+ lines, 2+ chain, or purge) add `+1`
-   - **Perfect Clear (All Clear)**: clearing all non-bedrock blocks adds `+6`
+   - **Perfect Clear (All Clear)**: clearing all non-bedrock blocks adds `+6` once, including when Nova clears the last block directly
 5. **Tactical Prism Nova**:
    - Charge rate: `cleared_cells * 1 + chain_depth * 4` (max `100`, ~15–25 turns per Nova).
    - Agents may target any specific element (`1..4`) to engineer surgical multi-chain cascades, or omit `element` to clear the most frequent element. Base Nova attack is `1` + any triggered cascade reaction attacks.
@@ -105,6 +107,22 @@ Prism Shift Pro Arena (10×20 Zero-Luck Lockstep Engine, BO5 Multi-Seed Series) 
 - **Single-roundtrip Hold + Place (v2)**: `{"action": "place", "rot": 0, "x": 4, "use_hold": true}` (swaps hold first, then places the swapped piece in the same turn)
 - **Standalone Hold (v1 compatible, free tempo)**: `{"action": "hold"}` (engine swaps hold and immediately re-prompts you within the same turn with `can_hold: false`)
 - **Targeted Prism Nova (v2)**: `{"action": "nova", "element": 2}` (`element` in `1..4` when `prism_charge >= 100`; omit `element` to auto-clear the most frequent element)
+
+## Validation and timing
+
+- Send one UTF-8 JSON object per observation, terminated by a newline. The limit is 4096 bytes including the newline. Flush stdout and send diagnostics to stderr.
+- The default budget is 250 ms per request. A script manifest can specify `timeout_ms` (50–3000 ms). The clock starts before writing the observation and stops when the engine reads the complete line. Late replies time out even if the next poll is delayed.
+- Coordinates, rotations and element IDs must be integers in range. Flags must be booleans. A specified Nova element must exist on the board. Omit `element` for automatic targeting.
+- Invalid actions, communication errors and timeouts use the built-in fallback and increment the corresponding latency counters. Communication errors and timeouts reset the process before its next request.
+
+## Review schema 5
+
+- `pieces_placed` counts successful locks. `pieces_spawned` includes the active piece and first hold replacement.
+- `lines_cleared` counts full rows. `reaction_cells_cleared` retains the old cell count from line and resonance reactions, excluding cells directly removed by Nova.
+- Use `winner_side` (`left`, `right`, `draw`) to disambiguate completed games with matching display names. Script launch arguments are omitted and `strategy_path` is the filename.
+- The CLI exits with 1 for a match deadline, 2 for a scene or strategy load failure, and 3 for an archive write failure. Only consume reports from successful runs.
+
+Run `godot --headless --path . --script tests/arena_regression.gd` after importing the project. The tests use Python for local protocol fixtures.
 
 ## Headless BO5 CLI Example
 

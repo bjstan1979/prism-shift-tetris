@@ -4,6 +4,9 @@ extends RefCounted
 # Cross-scene selected strategy & series state (populated by DuelMenu, consumed by Battle).
 static var left_strategy_path: String = ""
 static var right_strategy_path: String = ""
+# Pin menu-validated JSON across scene changes and all games of a series.
+static var left_selection: Dictionary = {}
+static var right_selection: Dictionary = {}
 static var left_slug: String = ""
 static var right_slug: String = ""
 static var series_best_of: int = 5
@@ -30,6 +33,8 @@ const NUMERIC_WEIGHT_SPECS: Dictionary = {
 
 
 static func clear_selection() -> void:
+	left_selection = {}
+	right_selection = {}
 	left_strategy_path = ""
 	right_strategy_path = ""
 	left_slug = ""
@@ -220,6 +225,9 @@ static func _validate_script_manifest(raw: Dictionary, manifest_path: String) ->
 	var cmd = raw.get("command", [])
 	if not (cmd is Array) or cmd.is_empty():
 		return {"ok": false, "data": {}, "warnings": warnings, "error": "Script manifest requires non-empty 'command' array."}
+	for arg in cmd:
+		if not arg is String:
+			return {"ok": false, "data": {}, "warnings": warnings, "error": "Every command argument must be a string."}
 	var exe := str(cmd[0]).strip_edges()
 	if exe == "":
 		return {"ok": false, "data": {}, "warnings": warnings, "error": "Script manifest 'command[0]' executable cannot be empty."}
@@ -232,10 +240,10 @@ static func _validate_script_manifest(raw: Dictionary, manifest_path: String) ->
 	var tms := ExternalAgentBridge.DEFAULT_TIMEOUT_MS
 	if raw.has("timeout_ms"):
 		var tv = raw["timeout_ms"]
-		if not (tv is int or tv is float):
+		if not (tv is int or tv is float) or not is_finite(tv):
 			return {"ok": false, "data": {}, "warnings": warnings, "error": "'timeout_ms' must be a number."}
-		var clamped := clampi(int(round(float(tv))), ExternalAgentBridge.MIN_TIMEOUT_MS, ExternalAgentBridge.MAX_TIMEOUT_MS)
-		if clamped != int(round(float(tv))):
+		var clamped := int(clampf(roundf(tv), ExternalAgentBridge.MIN_TIMEOUT_MS, ExternalAgentBridge.MAX_TIMEOUT_MS))
+		if clamped != roundf(tv):
 			warnings.append("timeout_ms (%s) clamped to [%d, %d] -> %d." % [
 				str(tv), ExternalAgentBridge.MIN_TIMEOUT_MS, ExternalAgentBridge.MAX_TIMEOUT_MS, clamped
 			])
@@ -341,13 +349,9 @@ static func format_summary(data: Dictionary) -> String:
 	if str(data.get("type", "")) == "script":
 		var exe := str(data.get("executable", "?"))
 		var args_arr: Array = data.get("args", [])
-		var script_file := str(args_arr[args_arr.size() - 1]).get_file() if not args_arr.is_empty() else exe
-		return "%s  |  %s  [PROGRAMMABLE SCRIPT]\ncmd=%s %s  |  timeout=%dms" % [
-			str(data.get("agent", "?")),
-			str(data.get("model", "script")),
-			exe,
-			script_file,
+		return "LOCAL PROGRAM  |  Only run trusted code  |  %dms\n%s" % [
 			int(data.get("timeout_ms", ExternalAgentBridge.DEFAULT_TIMEOUT_MS)),
+			JSON.stringify([exe] + args_arr),
 		]
 	return "%s  |  %s\nchain=%s  clear=%s  res=%s  holes=%s  max_h=%s  nova=%s" % [
 		str(data.get("agent", "?")),
@@ -410,8 +414,12 @@ static func export_report_file(report: Dictionary, target_path: String) -> Dicti
 			"error": "Cannot write file '%s' (error %d)." % [trimmed, FileAccess.get_open_error()],
 			"bytes": 0,
 		}
-	f.store_string(payload)
+	var wrote := f.store_string(payload)
+	f.flush()
+	var write_error := f.get_error()
 	f.close()
+	if not wrote or write_error != OK:
+		return {"ok": false, "path": trimmed, "error": "Report write failed.", "bytes": 0}
 	return {
 		"ok": true,
 		"path": trimmed,

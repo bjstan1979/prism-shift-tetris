@@ -10,6 +10,7 @@ enum State { IDLE, THINKING, DONE, ERROR }
 const DEFAULT_TIMEOUT_MS: int = 250
 const MIN_TIMEOUT_MS: int = 50
 const MAX_TIMEOUT_MS: int = 3000
+const MAX_REPLY_BYTES: int = 4096
 
 var executable: String = ""
 var args: PackedStringArray = PackedStringArray()
@@ -24,7 +25,7 @@ var _mutex := Mutex.new()
 
 var _state: int = State.IDLE
 var _request_start_msec: int = 0
-var _response_dict: Dictionary = {}
+var _response_bytes := PackedByteArray()
 var _response_error: String = ""
 var _response_elapsed_ms: float = 0.0
 
@@ -77,20 +78,25 @@ func start_process() -> bool:
 		return false
 	var info := OS.execute_with_pipe(executable, args, true)
 	if info.is_empty() or not info.has("pid") or not info.has("stdio"):
-		last_error = "Failed to launch external agent: " + executable
+		last_error = "Failed to launch external agent"
 		return false
 	_pid = int(info["pid"])
 	_stdio = info["stdio"] as FileAccess
 	_stderr = info.get("stderr", null) as FileAccess
 	if _pid <= 0 or _stdio == null:
-		last_error = "Invalid process handle for: " + executable
+		last_error = "Invalid external agent process handle"
 		close()
 		return false
 	return true
 
 
 func is_running() -> bool:
-	return _pid > 0 and _stdio != null and OS.is_process_running(_pid)
+	_mutex.lock()
+	if _pid > 0 and not OS.is_process_running(_pid):
+		_pid = -1
+	var running := _pid > 0 and _stdio != null
+	_mutex.unlock()
+	return running
 
 
 func is_thinking() -> bool:
@@ -108,113 +114,116 @@ func has_pending_request() -> bool:
 
 
 func request_decision(obs: Dictionary) -> bool:
-	if is_thinking():
+	if has_pending_request():
 		return false
-	if not is_running():
-		if not start_process():
-			errors += 1
-			return false
+	if not is_running() and not start_process():
+		errors += 1
+		return false
 
-	_join_thread_if_finished()
-
-	var line := JSON.stringify(obs)
-	_stdio.store_line(line)
-	_stdio.flush()
-
-	var pipe := _stdio
+	var request := (JSON.stringify(obs) + "\n").to_utf8_buffer()
 	var start_ms := Time.get_ticks_msec()
-
 	_mutex.lock()
 	_state = State.THINKING
 	_request_start_msec = start_ms
-	_response_dict = {}
+	_response_bytes = PackedByteArray()
 	_response_error = ""
 	_response_elapsed_ms = 0.0
 	_mutex.unlock()
 
 	_thread = Thread.new()
-	var err := _thread.start(Callable(self, "_worker_read_line").bind(pipe, start_ms))
+	var err := _thread.start(_exchange.bind(request, start_ms))
 	if err != OK:
-		_mutex.lock()
-		_state = State.ERROR
-		_response_error = "Failed to start worker thread (%d)" % err
-		_mutex.unlock()
 		errors += 1
-		last_error = _response_error
+		last_error = "Failed to start worker thread (%d)" % err
+		close()
 		return false
 	return true
 
 
-func _worker_read_line(pipe: FileAccess, start_ms: int) -> void:
-	var raw := ""
-	if pipe != null:
-		raw = pipe.get_line()
-	var elapsed := float(Time.get_ticks_msec() - start_ms)
-
-	if raw.strip_edges() == "":
-		_mutex.lock()
-		_state = State.ERROR
-		_response_error = "External agent closed stdout or returned empty line"
-		_response_elapsed_ms = elapsed
-		_mutex.unlock()
+func _exchange(request: PackedByteArray, start_ms: int) -> void:
+	# A script can stop reading stdin. Even the write must stay off the UI thread.
+	if _stdio.get_length() > 0:
+		_finish_reply("Unsolicited agent output")
 		return
-
-	var json := JSON.new()
-	var perr := json.parse(raw)
-	if perr != OK or not (json.data is Dictionary):
-		_mutex.lock()
-		_state = State.ERROR
-		_response_error = "Invalid JSON response from agent: " + raw.left(120)
-		_response_elapsed_ms = elapsed
-		_mutex.unlock()
+	if not _stdio.store_buffer(request):
+		_finish_reply("Failed to send observation")
 		return
+	_stdio.flush()
+	var reply := PackedByteArray()
+	while Time.get_ticks_msec() - start_ms < timeout_ms:
+		# Consume diagnostic output without retaining it or starving stdout.
+		if _stderr != null:
+			var diagnostic_bytes := mini(8192, _stderr.get_length())
+			if diagnostic_bytes > 0:
+				_stderr.get_buffer(diagnostic_bytes)
+		var available := _stdio.get_length()
+		if available <= 0:
+			if not is_running():
+				if _stdio.get_length() > 0:
+					continue
+				_finish_reply("Agent exited without a complete reply")
+				return
+			OS.delay_msec(1)
+			continue
+		if available > MAX_REPLY_BYTES - reply.size():
+			_finish_reply("Agent reply exceeds %d bytes" % MAX_REPLY_BYTES)
+			return
+		var chunk := _stdio.get_buffer(available)
+		var newline := chunk.find(10)
+		reply.append_array(chunk)
+		if newline >= 0:
+			if newline != chunk.size() - 1:
+				_finish_reply("Multiple replies to one observation")
+			else:
+				_finish_reply("", reply)
+			return
+	_finish_reply("Decision timed out")
 
+
+func _finish_reply(error: String, reply := PackedByteArray()) -> void:
 	_mutex.lock()
-	_state = State.DONE
-	_response_dict = json.data
-	_response_elapsed_ms = elapsed
+	_response_elapsed_ms = float(Time.get_ticks_msec() - _request_start_msec)
+	_response_error = error
+	_response_bytes = reply
+	_state = State.DONE if error == "" else State.ERROR
 	_mutex.unlock()
 
 
 func poll_decision() -> Dictionary:
 	_mutex.lock()
 	var s := _state
-	var start_ms := _request_start_msec
-	var resp := _response_dict
+	var reply := _response_bytes
 	var err_msg := _response_error
-	var elapsed := _response_elapsed_ms
+	# Use completion time for finished requests, even if polling was paused.
+	var elapsed := float(Time.get_ticks_msec() - _request_start_msec) if s == State.THINKING else _response_elapsed_ms
 	_mutex.unlock()
 
 	if s == State.IDLE:
 		return {"status": "idle"}
-
+	if elapsed >= timeout_ms:
+		timeouts += 1
+		last_error = "Decision timed out after %dms (limit %dms)" % [int(elapsed), timeout_ms]
+		close()
+		return {"status": "timeout", "elapsed_ms": elapsed, "error": last_error}
 	if s == State.THINKING:
-		var now_elapsed := float(Time.get_ticks_msec() - start_ms)
-		if now_elapsed >= float(timeout_ms):
-			timeouts += 1
-			last_error = "Decision timed out after %dms (limit %dms)" % [int(now_elapsed), timeout_ms]
-			# Kill hung process so worker thread unblocks immediately
-			close()
-			return {"status": "timeout", "elapsed_ms": now_elapsed, "error": last_error}
-		return {"status": "thinking", "elapsed_ms": now_elapsed}
+		return {"status": "thinking", "elapsed_ms": elapsed}
 
 	_join_thread_if_finished()
-
-	_mutex.lock()
 	_state = State.IDLE
-	_mutex.unlock()
-
 	if s == State.DONE:
-		think_count += 1
-		think_total_ms += elapsed
-		think_max_ms = maxf(think_max_ms, elapsed)
-		return {"status": "ok", "action": resp, "elapsed_ms": elapsed}
+		var json := JSON.new()
+		var raw := reply.get_string_from_utf8()
+		if raw.to_utf8_buffer() == reply and json.parse(raw) == OK and json.data is Dictionary:
+			think_count += 1
+			think_total_ms += elapsed
+			think_max_ms = maxf(think_max_ms, elapsed)
+			return {"status": "ok", "action": json.data, "elapsed_ms": elapsed}
+		err_msg = "Invalid JSON response from agent"
 
+	# Never carry unread output into another turn or echo raw script data in reports.
 	errors += 1
 	last_error = err_msg
-	# Restart cleanly on next move if pipe broke
-	if not is_running():
-		close()
+	close()
 	return {"status": "error", "error": err_msg, "elapsed_ms": elapsed}
 
 
@@ -226,15 +235,16 @@ func _join_thread_if_finished() -> void:
 
 
 func close() -> void:
-	if _pid > 0:
-		if OS.is_process_running(_pid):
-			if OS.get_name() in ["Linux", "macOS", "FreeBSD"]:
-				OS.execute("pkill", ["-KILL", "-P", str(_pid)])
-			OS.kill(_pid)
-		_pid = -1
+	# Detach the PID before killing it, so the reader cannot poll a reaped child.
+	_mutex.lock()
+	var pid := _pid
+	_pid = -1
+	_mutex.unlock()
+	if pid > 0 and OS.is_process_running(pid):
+		if OS.get_name() in ["Linux", "macOS", "FreeBSD"]:
+			OS.execute("pkill", ["-KILL", "-P", str(pid)])
+		OS.kill(pid)
 	_join_thread_if_finished()
 	_stdio = null
 	_stderr = null
-	_mutex.lock()
 	_state = State.IDLE
-	_mutex.unlock()

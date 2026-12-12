@@ -34,6 +34,9 @@ const BGM_BASS: Array = [
 
 
 func _ready() -> void:
+	if DisplayServer.get_name() == "headless":
+		muted = true
+		return
 	for i in range(POOL_SIZE):
 		var p := AudioStreamPlayer.new()
 		p.volume_db = -8.0

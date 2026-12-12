@@ -33,10 +33,12 @@ var gravity_dir: int = GameData.GravityDir.DOWN
 
 var piece_counter: int = 0
 var pieces_spawned: int = 0
+var pieces_placed: int = 0
 var turn_count: int = 0
 var score: int = 0
 var level: int = 1
 var total_clears: int = 0
+var lines_cleared: int = 0
 var best_chain: int = 0
 var combo: int = 0
 var max_combo: int = 0
@@ -88,10 +90,12 @@ func reset(seed_value: int) -> void:
 	gravity_dir = GameData.GravityDir.DOWN
 	piece_counter = 0
 	pieces_spawned = 0
+	pieces_placed = 0
 	turn_count = 0
 	score = 0
 	level = 1
 	total_clears = 0
+	lines_cleared = 0
 	best_chain = 0
 	combo = 0
 	max_combo = 0
@@ -351,6 +355,7 @@ func execute_place_and_resolve(rot: int, target_x: int) -> Dictionary:
 	score += steps * 2
 
 	var piece_name := str(active_piece.get("name", ""))
+	pieces_placed += 1
 	var piece_num := pieces_spawned
 
 	for c in active_piece["cells"]:
@@ -364,7 +369,7 @@ func execute_place_and_resolve(rot: int, target_x: int) -> Dictionary:
 	events.append({"type": "shake", "strength": 3.5, "duration": 0.08})
 
 	cascade_grid(grid, GameData.GravityDir.DOWN)
-	var raw_attack := _resolve_board_reactions(true)
+	var raw_attack := _resolve_board_reactions()
 	var net_attack := _cancel_self_and_scale(raw_attack)
 	return {
 		"ok": true,
@@ -392,7 +397,9 @@ func execute_nova_and_resolve(target_element: int = 0) -> Dictionary:
 		return {"ok": false, "net_attack": 0, "element": 0, "removed": 0}
 
 	var chosen_elem := 0
-	if target_element >= GameData.Element.SOLAR and target_element <= GameData.Element.VERDANT and counts.has(target_element):
+	if target_element != 0:
+		if not counts.has(target_element):
+			return {"ok": false, "net_attack": 0, "element": 0, "removed": 0}
 		chosen_elem = target_element
 	else:
 		var max_count := -1
@@ -422,7 +429,7 @@ func execute_nova_and_resolve(target_element: int = 0) -> Dictionary:
 
 	cascade_grid(grid, GameData.GravityDir.DOWN)
 	# Nova base attack = 1 + any cascade reaction attacks it triggers
-	var raw_attack := _resolve_board_reactions(false) + 1
+	var raw_attack := _resolve_board_reactions(true) + 1
 	var net_attack := _cancel_self_and_scale(raw_attack)
 	return {
 		"ok": true,
@@ -452,10 +459,10 @@ func record_clash_cancel(amount: int) -> void:
 
 
 func update_difficulty_turn(new_turn: int) -> void:
-	if is_game_over:
-		return
 	turn_count = maxi(0, new_turn)
 	sim_elapsed = float(turn_count)
+	if is_game_over:
+		return
 
 	if turn_count >= OVERDRIVE_START_TURN:
 		var new_tier := 1 + int((turn_count - OVERDRIVE_START_TURN) / OVERDRIVE_STEP_TURN)
@@ -580,6 +587,7 @@ func _emit_attack_with_cancellation(raw_attack: int) -> void:
 
 
 func _lock_active_piece() -> void:
+	pieces_placed += 1
 	for c in active_piece["cells"]:
 		var p: Vector2i = active_piece["pos"] + c["offset"]
 		if in_bounds(p):
@@ -589,7 +597,7 @@ func _lock_active_piece() -> void:
 			}
 	events.append({"type": "sfx", "key": "lock"})
 	cascade_grid(grid, GameData.GravityDir.DOWN)
-	var attack := _resolve_board_reactions(true)
+	var attack := _resolve_board_reactions()
 	_emit_attack_with_cancellation(attack)
 	if pending_garbage > 0:
 		apply_existing_garbage()
@@ -610,7 +618,7 @@ func _is_playable_board_empty() -> bool:
 	return true
 
 
-func _resolve_board_reactions(update_combo_on_miss: bool = true) -> int:
+func _resolve_board_reactions(from_nova: bool = false) -> int:
 	var chain_depth := 0
 	var total_attack := 0
 	var total_lines_this_turn := 0
@@ -633,6 +641,7 @@ func _resolve_board_reactions(update_combo_on_miss: bool = true) -> int:
 		chain_depth += 1
 		best_chain = maxi(best_chain, chain_depth)
 		total_lines_this_turn += line_count
+		lines_cleared += line_count
 		var cleared_count := to_clear.size()
 		total_clears += cleared_count
 
@@ -703,19 +712,20 @@ func _resolve_board_reactions(update_combo_on_miss: bool = true) -> int:
 			max_b2b = maxi(max_b2b, b2b)
 		else:
 			b2b = 0
-
-		if _is_playable_board_empty():
-			perfect_clears += 1
-			total_attack += 6
-			score += 5000 * level
-			events.append({
-				"type": "popup",
-				"pos": Vector2(5.0, 7.0),
-				"text": "PERFECT CLEAR! +6",
-				"color": Color(1.0, 0.95, 0.35),
-			})
-	elif update_combo_on_miss:
+	elif not from_nova:
 		combo = 0
+
+	# A direct Nova can remove the last block without starting a cascade.
+	if (chain_depth > 0 or from_nova) and _is_playable_board_empty():
+		perfect_clears += 1
+		total_attack += 6
+		score += 5000 * level
+		events.append({
+			"type": "popup",
+			"pos": Vector2(5.0, 7.0),
+			"text": "PERFECT CLEAR! +6",
+			"color": Color(1.0, 0.95, 0.35),
+		})
 
 	return total_attack
 

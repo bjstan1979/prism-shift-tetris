@@ -21,8 +21,8 @@ var a_path: String = ""
 var b_path: String = ""
 var a_slug: String = "alpha"
 var b_slug: String = "beta"
-var a_valid: bool = false
-var b_valid: bool = false
+var _selection_a: Dictionary = {}
+var _selection_b: Dictionary = {}
 var _available_slugs: Array[String] = []
 
 var _file_dialog: FileDialog
@@ -121,16 +121,13 @@ func _on_preset_selected(index: int, side: String) -> void:
 
 
 func _refresh() -> void:
-	var res_a := StrategyIO.load_strategy_file(a_path)
-	var res_b := StrategyIO.load_strategy_file(b_path)
-	a_valid = bool(res_a["ok"])
-	b_valid = bool(res_b["ok"])
-
-	_update_card("A", a_path, res_a, card_a_tag, a_path_label, a_info_label, Color(0.55, 0.95, 0.7))
-	_update_card("B", b_path, res_b, card_b_tag, b_path_label, b_info_label, Color(0.95, 0.75, 0.45))
+	_selection_a = StrategyIO.load_strategy_file(a_path)
+	_selection_b = StrategyIO.load_strategy_file(b_path)
+	_update_card("A", a_path, _selection_a, card_a_tag, a_path_label, a_info_label, Color(0.55, 0.95, 0.7))
+	_update_card("B", b_path, _selection_b, card_b_tag, b_path_label, b_info_label, Color(0.95, 0.75, 0.45))
 
 	if start_button != null:
-		start_button.disabled = not (a_valid and b_valid)
+		start_button.disabled = not (_selection_a.ok and _selection_b.ok)
 
 
 func _update_card(slot: String, path: String, res: Dictionary, tag_lbl: Label, path_lbl: Label, info_lbl: Label, accent: Color) -> void:
@@ -340,9 +337,11 @@ func _button(text: String, cb: Callable) -> Button:
 
 
 func _start_battle() -> void:
-	if not (a_valid and b_valid) and OS.get_environment("DUEL_KING") != "1":
+	if OS.get_environment("DUEL_KING") != "1" and not (_selection_a.ok and _selection_b.ok):
 		_set_status("Both agents must have a valid strategy JSON before starting.", Color(1.0, 0.45, 0.4))
 		return
+	StrategyIO.left_selection = _selection_a
+	StrategyIO.right_selection = _selection_b
 	StrategyIO.left_strategy_path = a_path
 	StrategyIO.right_strategy_path = b_path
 	StrategyIO.left_slug = a_slug

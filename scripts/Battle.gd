@@ -75,6 +75,9 @@ var left_strategy_path: String = ""
 var right_strategy_path: String = ""
 var current_seed: int = 0
 var last_report: Dictionary = {}
+var last_king_report: Dictionary = {}
+var report_archived := false
+var _game_generation := 0
 var _export_dialog: FileDialog = null
 var _paused_by_export: bool = false
 
@@ -128,8 +131,8 @@ func _ready() -> void:
 	right_board = BattleBoard.new()
 	left_agent = BattleAgent.new("AGENT " + left_slug.to_upper(), "combo")
 	right_agent = BattleAgent.new("AGENT " + right_slug.to_upper(), "combo")
-	left_agent.set_strategy_path(left_strategy_path)
-	right_agent.set_strategy_path(right_strategy_path)
+	left_agent.set_strategy_path(left_strategy_path, StrategyIO.left_selection)
+	right_agent.set_strategy_path(right_strategy_path, StrategyIO.right_selection)
 
 	_load_round_from_env()
 	if king_mode:
@@ -314,6 +317,9 @@ func _apply_side_action(board: BattleBoard, decision: Dictionary) -> Dictionary:
 		var rot := int(decision.get("rot", 0))
 		var tx := int(decision.get("x", int(GameData.GRID_WIDTH / 2) - 1))
 		var pres := board.execute_place_and_resolve(rot, tx)
+		if not pres.ok:
+			# Keep fallback in the same clash/garbage/spawn sequence as any other placement.
+			pres = board.execute_place_and_resolve(0, int(GameData.GRID_WIDTH / 2) - 1)
 		if bool(pres.get("ok", false)):
 			return {
 				"net_attack": int(pres.get("net_attack", 0)),
@@ -322,11 +328,6 @@ func _apply_side_action(board: BattleBoard, decision: Dictionary) -> Dictionary:
 				"piece_num": int(pres.get("piece_num", board.pieces_spawned)),
 				"piece_name": str(pres.get("piece_name", "")),
 			}
-		# Safety fallback if atomic placement somehow failed validation
-		var fb_num := board.pieces_spawned
-		var fb_name := str(board.active_piece.get("name", ""))
-		board.hard_drop()
-		return {"net_attack": 0, "did_place": false, "action_name": "hard_drop", "piece_num": fb_num, "piece_name": fb_name}
 
 	return {"net_attack": 0, "did_place": false, "action_name": "noop", "piece_num": board.pieces_spawned, "piece_name": ""}
 
@@ -445,11 +446,12 @@ func _check_match_end() -> void:
 			right_name, right_board.score, right_board.best_chain
 		]
 
+		var generation := _game_generation
 		if king_mode:
 			match_status_label.text = game_winner_text
 			overlay_title.text = game_winner_text + "!"
-			_dump_duel_report(winner_slug)
 			_king_advance(winner_slug)
+			_dump_duel_report(winner_slug)
 			_king_refresh_hud()
 			if king_crowned:
 				overlay_title.text = "♛ " + king_streak_holder.to_upper() + " IS KING!"
@@ -463,7 +465,7 @@ func _check_match_end() -> void:
 				if d != "":
 					delay = maxf(0.0, float(d))
 				await get_tree().create_timer(delay).timeout
-				if is_match_over and not king_crowned:
+				if generation == _game_generation and is_match_over and not king_crowned:
 					_start_single_game()
 			return
 
@@ -475,7 +477,7 @@ func _check_match_end() -> void:
 		else:
 			series_wins["draw"] = int(series_wins["draw"]) + 1
 
-		var game_report := _build_single_game_report(game_winner_text, series_game_idx + 1)
+		var game_report := _build_single_game_report(game_winner_text, series_game_idx + 1, winner_slug)
 		series_games.append(game_report)
 
 		var lw := int(series_wins["left"])
@@ -518,7 +520,7 @@ func _check_match_end() -> void:
 				call_deferred("_advance_series_game")
 			else:
 				await get_tree().create_timer(sdelay).timeout
-				if is_match_over and not is_series_over and not _paused_by_export:
+				if generation == _game_generation and is_match_over and not is_series_over and not _paused_by_export:
 					_advance_series_game()
 
 
@@ -545,8 +547,6 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	var code := key_event.keycode
 	if code == KEY_R:
-		if king_mode and king_crowned:
-			_king_reset_tournament()
 		_start_new_series()
 	elif code == KEY_P or code == KEY_ESCAPE or (code == KEY_SPACE and not is_match_over):
 		_toggle_pause()
@@ -565,6 +565,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _start_new_series() -> void:
+	if king_mode and king_crowned:
+		_king_reset_tournament()
 	series_game_idx = 0
 	series_wins = {"left": 0, "right": 0, "draw": 0}
 	series_games.clear()
@@ -575,6 +577,7 @@ func _start_new_series() -> void:
 
 
 func _start_single_game() -> void:
+	_game_generation += 1
 	if king_mode:
 		left_slug = king_champion
 		right_slug = king_challenger
@@ -590,6 +593,13 @@ func _start_single_game() -> void:
 			current_seed = _fixed_seed if _fixed_seed != 0 else randi()
 
 	last_report = {}
+	if not left_agent.strategy_loaded or not right_agent.strategy_loaded:
+		set_process(false)
+		match_status_label.text = "Invalid strategy"
+		attack_feed_label.text = left_agent.strategy_error if not left_agent.strategy_loaded else right_agent.strategy_error
+		push_error(attack_feed_label.text)
+		return
+	set_process(true)
 	left_board.reset(current_seed)
 	right_board.reset(current_seed)
 	left_agent.reset()
@@ -710,13 +720,15 @@ func _numeric_stats(board: BattleBoard, agent: BattleAgent) -> Dictionary:
 		"agent": agent.get_display_name(),
 		"model": agent.get_model_name(),
 		"agent_kind": agent.agent_kind,
-		"strategy_path": agent.strategy_path,
-		"strategy_weights": agent.weights.duplicate(true),
+		"strategy_path": agent.strategy_path.get_file(),
+		"strategy_weights": {} if agent.agent_kind == "script" else agent.weights.duplicate(true),
 		"latency": agent.get_telemetry(),
 		"score": board.score,
 		"level": board.level,
-		"pieces_placed": board.pieces_spawned,
-		"lines_cleared": board.total_clears,
+		"pieces_placed": board.pieces_placed,
+		"pieces_spawned": board.pieces_spawned,
+		"lines_cleared": board.lines_cleared,
+		"reaction_cells_cleared": board.total_clears,
 		"best_chain": board.best_chain,
 		"max_combo": board.max_combo,
 		"max_b2b": board.max_b2b,
@@ -763,7 +775,7 @@ func _hole_count(g: Array) -> int:
 	return holes
 
 
-func _build_single_game_report(winner_text: String, game_number: int) -> Dictionary:
+func _build_single_game_report(winner_text: String, game_number: int, winner_side: String) -> Dictionary:
 	var a := _numeric_stats(left_board, left_agent)
 	var b := _numeric_stats(right_board, right_agent)
 	var ln: String = left_agent.get_display_name().to_upper()
@@ -772,12 +784,13 @@ func _build_single_game_report(winner_text: String, game_number: int) -> Diction
 		"game": game_number,
 		"seed": current_seed,
 		"winner": winner_text,
+		"winner_side": winner_side if winner_side != "" else "draw",
 		"turns": turn_count,
 		"duration_seconds": snappedf(match_elapsed, 0.01),
 		"sim_seconds": snappedf(sim_elapsed, 0.01),
-		"difficulty_tier": left_board.difficulty_tier,
-		"bedrock_rows": left_board.bedrock_rows,
-		"summary": "Game %d (seed %d): %s. %s score=%d clears=%d chains=%d atk=%d recv=%d cnt=%d holes=%d max_h=%d | %s score=%d clears=%d chains=%d atk=%d recv=%d cnt=%d holes=%d max_h=%d" % [
+		"difficulty_tier": maxi(left_board.difficulty_tier, right_board.difficulty_tier),
+		"bedrock_rows": maxi(left_board.bedrock_rows, right_board.bedrock_rows),
+		"summary": "Game %d (seed %d): %s. %s score=%d lines=%d chains=%d atk=%d recv=%d cnt=%d holes=%d max_h=%d | %s score=%d lines=%d chains=%d atk=%d recv=%d cnt=%d holes=%d max_h=%d" % [
 			game_number, current_seed, winner_text, ln,
 			a["score"], a["lines_cleared"], a["best_chain"], a["attacks_sent"], a["garbage_received_total"], a["garbage_canceled_total"], a["holes"], a["max_height"],
 			rn,
@@ -788,14 +801,14 @@ func _build_single_game_report(winner_text: String, game_number: int) -> Diction
 	}
 
 
-func _build_duel_report(_winner_slug: String = "") -> Dictionary:
+func _build_duel_report(winner_slug: String = "") -> Dictionary:
 	var a := _numeric_stats(left_board, left_agent)
 	var b := _numeric_stats(right_board, right_agent)
 	var winner := match_status_label.text if is_match_over else "IN PROGRESS"
 	var ln: String = left_agent.get_display_name().to_upper()
 	var rn: String = right_agent.get_display_name().to_upper()
 	var report := {
-		"schema_version": 4,
+		"schema_version": 5,
 		"ruleset_version": BattleBoard.RULESET_VERSION,
 		"engine_mode": "deterministic_lockstep_v2",
 		"board_size": "%dx%d" % [GameData.GRID_WIDTH, GameData.GRID_HEIGHT],
@@ -803,6 +816,7 @@ func _build_duel_report(_winner_slug: String = "") -> Dictionary:
 		"exported_at": Time.get_datetime_string_from_system(),
 		"round": duel_round,
 		"winner": winner,
+		"winner_side": winner_slug if winner_slug != "" else ("draw" if king_mode and is_match_over else ""),
 		"in_progress": not is_series_over if not king_mode else not is_match_over,
 		"duration_seconds": snappedf(match_elapsed, 0.01),
 		"seed": current_seed,
@@ -835,7 +849,7 @@ func _build_duel_report(_winner_slug: String = "") -> Dictionary:
 	}
 	if king_mode:
 		report["king_hill"] = {
-			"round": king_round,
+			"round": king_history.size() if is_match_over else king_round,
 			"throne": king_champion,
 			"challenger": king_challenger,
 			"wins": king_wins.duplicate(),
@@ -857,14 +871,15 @@ func _dump_duel_report(winner_slug: String = "") -> void:
 
 	var archive_path := duel_out_dir + "/duel_round_%d.json" % duel_round
 	var r2 := StrategyIO.export_report_file(report, archive_path)
-	if r2["ok"]:
+	report_archived = r2["ok"]
+	if report_archived:
 		print("DUEL_REPORT_ARCHIVED ", r2["path"])
 	else:
 		push_warning("Cannot write archive report: " + str(r2["error"]))
 
 	if king_mode:
 		var king_path := exe_dir.path_join("king_hill.json")
-		var kh := {
+		last_king_report = {
 			"mode": "king_of_the_hill",
 			"throne": king_champion,
 			"challenger": king_challenger,
@@ -873,9 +888,11 @@ func _dump_duel_report(winner_slug: String = "") -> void:
 			"history": king_history.duplicate(true),
 			"last_report": report,
 		}
-		var r3 := StrategyIO.export_report_file(kh, king_path)
+		var r3 := StrategyIO.export_report_file(last_king_report, king_path)
 		if r3["ok"]:
 			print("KING_HILL_WRITTEN ", r3["path"])
+		else:
+			push_warning("Cannot write king leaderboard: " + str(r3.error))
 
 
 func _setup_export_dialog() -> void:
@@ -913,7 +930,7 @@ func _open_export_review_dialog() -> void:
 
 
 func _on_export_review_selected(target_path: String) -> void:
-	var report := last_report if (is_series_over and not last_report.is_empty()) else _build_duel_report()
+	var report := last_report if not last_report.is_empty() else _build_duel_report()
 	var res := StrategyIO.export_report_file(report, target_path)
 	if res["ok"]:
 		var msg := "Exported review: %s (%d bytes)" % [str(res["path"]).get_file(), int(res["bytes"])]
@@ -958,6 +975,7 @@ func _king_advance(winner_slug: String) -> void:
 		winner = right_slug
 		loser = left_slug
 	else:
+		king_streak = 0
 		king_history.append({
 			"round": king_round, "left": left_slug, "right": right_slug,
 			"winner": "DRAW", "champion": king_champion,
@@ -978,8 +996,7 @@ func _king_advance(winner_slug: String) -> void:
 	var pts: int = int(king_wins.get(winner, 0))
 	if pts >= king_crown_target:
 		king_crowned = true
-		king_streak_holder = winner
-		king_streak = pts
+
 	king_history.append({
 		"round": king_round, "left": left_slug, "right": right_slug,
 		"winner": winner, "loser": loser, "champion": king_champion,
@@ -1014,6 +1031,7 @@ func _king_reset_tournament() -> void:
 	king_crowned = false
 	king_round = 1
 	king_history = []
+	last_king_report = {}
 	king_champion = "alpha"
 	king_challenger = "beta"
 
@@ -1023,7 +1041,7 @@ func _write_crown_file() -> void:
 	var path := exe_dir.path_join("king_champion.json")
 	var data := {
 		"champion": king_streak_holder,
-		"points": king_streak,
+		"points": int(king_wins[king_streak_holder]),
 		"streak": king_streak,
 		"target": king_crown_target,
 		"rule": "first to N total wins (points)",
@@ -1037,7 +1055,7 @@ func _write_crown_file() -> void:
 func _king_refresh_hud() -> void:
 	var crown: String = ""
 	if king_crowned:
-		crown = "  ♛♛ %s KING (%d pts)!" % [king_streak_holder.to_upper(), king_streak]
+		crown = "  ♛♛ %s KING (%d pts)!" % [king_streak_holder.to_upper(), int(king_wins[king_streak_holder])]
 	else:
 		var lead: String = "-"
 		var lead_pts: int = 0

@@ -23,7 +23,7 @@ func _init() -> void:
 			seed_val = int(a.substr(10))
 		elif a.begins_with("DUEL_OUT_DIR="):
 			out_dir = a.substr(13)
-	OS.set_environment("DUEL_ROUND", str(round))
+	OS.set_environment("DUEL_ROUND", str(maxi(1, round)))
 	OS.set_environment("DUEL_OUT_DIR", out_dir)
 	OS.set_environment("DUEL_SERIES_DELAY", "0")
 	# Pass through left/right strategy slugs, script paths, and series config.
@@ -78,74 +78,59 @@ func _init() -> void:
 func _process(_delta: float) -> bool:
 	if _scene_root == null:
 		return true
-	if _king_mode:
-		var kr: int = int(_scene_root.get("king_round"))
-		var over_now: bool = bool(_scene_root.get("is_match_over"))
-		if over_now and kr != _last_king_round:
-			_last_king_round = kr
-			var w: String = str(_scene_root.get("match_status_label").text)
-			print("KING_FIGHT_DONE #", kr, " ", w,
-				" wins=", _scene_root.get("king_wins"))
-			_copy_report_to_desktop()
-		# Let Battle auto-advance; stop once target reached or deadline hit.
-		var crowned: bool = bool(_scene_root.get("king_crowned"))
-		if crowned:
-			var champ: String = str(_scene_root.get("king_streak_holder"))
-			var st: int = int(_scene_root.get("king_streak"))
-			print("KING_CROWNED champion=", champ, " points=", st)
+	if not _scene_root.left_agent.strategy_loaded or not _scene_root.right_agent.strategy_loaded:
+		quit(2)
+		return true
+
+	# With zero delay the next fight can already be live by the next frame.
+	var fights: int = _scene_root.king_history.size()
+	var finished: bool = fights > _last_king_round if _king_mode else _scene_root.is_series_over
+	if finished:
+		if not _scene_root.report_archived:
+			push_error("DUEL_RUNNER_ERROR failed to archive current result")
+			quit(3)
+			return true
+		if not _king_mode:
+			print("DUEL_RUNNER_END winner=", _scene_root.match_status_label.text, " timed_out=false")
 			_copy_report_to_desktop()
 			quit(0)
 			return true
-		if (_king_target_fights > 0 and kr > _king_target_fights) or Time.get_ticks_msec() > _deadline_ms:
-			print("DUEL_RUNNER_END king_fights=", kr - 1)
-			quit(0)
-			return true
-		return false
-	var over: bool = bool(_scene_root.get("is_series_over"))
-	var timed_out := (not over) and (Time.get_ticks_msec() > _deadline_ms)
-	if over or timed_out:
-		if timed_out:
-			push_warning("DUEL_RUNNER_TIMEOUT deadline_ms=%d" % _deadline_ms)
-		var winner: String = str(_scene_root.get("match_status_label").text)
-		print("DUEL_RUNNER_END winner=", winner, " timed_out=", timed_out)
+		_last_king_round = fights
+		print("KING_FIGHT_DONE #", fights, " ", _scene_root.last_king_report.last_report.winner, " wins=", _scene_root.king_wins)
 		_copy_report_to_desktop()
-		quit(0)
+		if _scene_root.king_crowned:
+			var champ: String = _scene_root.king_streak_holder
+			print("KING_CROWNED champion=", champ, " points=", _scene_root.king_wins[champ])
+			quit(0)
+			return true
+		if _king_target_fights > 0 and fights >= _king_target_fights:
+			print("DUEL_RUNNER_END king_fights=", fights)
+			quit(0)
+			return true
+
+	if Time.get_ticks_msec() >= _deadline_ms:
+		push_error("DUEL_RUNNER_TIMEOUT deadline_ms=%d" % _deadline_ms)
+		quit(1)
 		return true
 	return false
 
+
 func _copy_report_to_desktop() -> void:
-	var round: int = int(OS.get_environment("DUEL_ROUND"))
-	var out_dir: String = OS.get_environment("DUEL_OUT_DIR")
-	var src := out_dir + "/duel_round_%d.json" % round
-	if not FileAccess.file_exists(src):
-		push_warning("Runner: round report missing: " + src)
-		return
-	var f := FileAccess.open(src, FileAccess.READ)
-	if f == null:
-		return
-	var text := f.get_as_text()
-	f.close()
-	# Desktop path in this WSL setup; override via DUEL_DESKTOP env if needed.
-	var desktop: String = OS.get_environment("DUEL_DESKTOP")
+	# Mirror only the current in-memory result, never a previous run's archive.
+	var desktop := OS.get_environment("DUEL_DESKTOP")
 	if desktop == "":
 		desktop = "/mnt/c/Users/Administrator/Desktop"
-	var dst := desktop + "/duel_report.json"
-	var g := FileAccess.open(dst, FileAccess.WRITE)
-	if g:
-		g.store_string(text)
-		g.close()
+	if not DirAccess.dir_exists_absolute(desktop):
+		push_warning("Runner: desktop directory unavailable: " + desktop)
+		return
+	var dst := desktop.path_join("duel_report.json")
+	var report: Dictionary = _scene_root.last_king_report.last_report if _king_mode else _scene_root.last_report
+	var result := StrategyIO.export_report_file(report, dst)
+	if result.ok:
 		print("RUNNER_DESKTOP_REPORT ", dst)
 	else:
-		push_warning("Runner: cannot write desktop report: " + dst)
-	# In king mode, also mirror the leaderboard file to the Desktop.
+		push_warning(result.error)
 	if _king_mode:
-		var ksrc := OS.get_executable_path().get_base_dir().path_join("king_hill.json")
-		if FileAccess.file_exists(ksrc):
-			var kf := FileAccess.open(ksrc, FileAccess.READ)
-			var kt := kf.get_as_text()
-			kf.close()
-			var kdst := desktop + "/king_hill.json"
-			var ko := FileAccess.open(kdst, FileAccess.WRITE)
-			if ko:
-				ko.store_string(kt)
-				ko.close()
+		var king_result := StrategyIO.export_report_file(_scene_root.last_king_report, desktop.path_join("king_hill.json"))
+		if not king_result.ok:
+			push_warning(king_result.error)

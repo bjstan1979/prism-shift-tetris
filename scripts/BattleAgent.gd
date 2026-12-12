@@ -26,19 +26,19 @@ func _init(p_name: String = "AGENT", p_style: String = "combo") -> void:
 	_load_weights()
 
 
-func set_strategy_path(path: String) -> void:
+func set_strategy_path(path: String, selection: Dictionary = {}) -> void:
 	shutdown()
 	strategy_path = path
-	_load_weights()
+	_load_weights(selection)
 
 
-func _load_weights() -> void:
+func _load_weights(selection: Dictionary = {}) -> void:
 	weights = {}
 	agent_kind = "weights"
 	strategy_loaded = false
 	strategy_error = ""
 	strategy_warnings = []
-	var res := StrategyIO.load_strategy_file(strategy_path)
+	var res := selection if selection.get("path") == strategy_path else StrategyIO.load_strategy_file(strategy_path)
 	if res["ok"]:
 		weights = res["data"]
 		agent_kind = str(res.get("kind", "weights"))
@@ -114,8 +114,6 @@ func reset() -> void:
 	if _bridge != null:
 		_bridge.close()
 		_bridge.reset_stats()
-	else:
-		_load_weights()
 
 
 # --- Lockstep Turn Decision API ---
@@ -281,19 +279,28 @@ func _build_observation_from_snapshot(board: BattleBoard, opp_info: Dictionary) 
 
 # --- External Action Validation (v1 & v2 compatible) ---
 
-func _parse_external_action(board: BattleBoard, resp: Dictionary) -> Dictionary:
-	var action := str(resp.get("action", "place")).strip_edges().to_lower()
+static func _integer_in_range(value: Variant, low: int, high: int) -> bool:
+	# JSON numbers arrive as floats. Check before narrowing or normalizing.
+	return (value is int or value is float) and is_finite(value) and value >= low and value <= high and value == floorf(value)
 
-	# Prism Nova (v1: {"action":"nova"}, v2: {"action":"nova", "element": 1..4})
-	if action == "nova" or bool(resp.get("use_nova", false)):
-		if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_playable_elements(board.grid) > 0:
-			var elem := 0
-			if resp.has("element"):
-				var ev = resp["element"]
-				if ev is int or ev is float:
-					var ei := int(ev)
-					if ei >= GameData.Element.SOLAR and ei <= GameData.Element.VERDANT:
-						elem = ei
+
+func _parse_external_action(board: BattleBoard, resp: Dictionary) -> Dictionary:
+	if not (resp.get("action", "place") is String and resp.get("use_hold", false) is bool and resp.get("use_nova", false) is bool):
+		return {"ok": false, "decision": {}}
+	var action := str(resp.get("action", "place")).strip_edges().to_lower()
+	var use_hold: bool = resp.get("use_hold", false)
+	if resp.get("use_nova", false):
+		if resp.has("action") and action != "nova":
+			return {"ok": false, "decision": {}}
+		action = "nova"
+	if use_hold and action != "place":
+		return {"ok": false, "decision": {}}
+
+	if action == "nova":
+		if resp.has("element") and not _integer_in_range(resp.element, GameData.Element.SOLAR, GameData.Element.VERDANT):
+			return {"ok": false, "decision": {}}
+		var elem := int(resp.get("element", 0))
+		if board.prism_charge >= GameData.MAX_PRISM_CHARGE and _count_playable_elements(board.grid, elem) > 0:
 			return {"ok": true, "decision": {"type": "nova", "element": elem}}
 		return {"ok": false, "decision": {}}
 
@@ -306,7 +313,6 @@ func _parse_external_action(board: BattleBoard, resp: Dictionary) -> Dictionary:
 	if action != "place":
 		return {"ok": false, "decision": {}}
 
-	var use_hold := bool(resp.get("use_hold", false))
 	var piece_to_place: Dictionary = board.active_piece
 	if use_hold:
 		if not board.can_hold:
@@ -316,9 +322,9 @@ func _parse_external_action(board: BattleBoard, resp: Dictionary) -> Dictionary:
 			return {"ok": false, "decision": {}}
 
 	var rot_val = resp.get("rot", 0)
-	if not (rot_val is int or rot_val is float):
+	if not _integer_in_range(rot_val, 0, 3):
 		return {"ok": false, "decision": {}}
-	var rot := posmod(int(rot_val), 4)
+	var rot := int(rot_val)
 
 	var base_piece := {
 		"name": piece_to_place["name"],
@@ -331,12 +337,12 @@ func _parse_external_action(board: BattleBoard, resp: Dictionary) -> Dictionary:
 	var target_x := spawn_pos.x
 	if resp.has("x"):
 		var xv = resp["x"]
-		if not (xv is int or xv is float):
+		if not _integer_in_range(xv, 0, GameData.GRID_WIDTH - 1):
 			return {"ok": false, "decision": {}}
 		target_x = int(xv)
 	elif resp.has("lat_steps"):
 		var lv = resp["lat_steps"]
-		if not (lv is int or lv is float):
+		if not _integer_in_range(lv, -spawn_pos.x, GameData.GRID_WIDTH - 1 - spawn_pos.x):
 			return {"ok": false, "decision": {}}
 		target_x = spawn_pos.x + int(lv)
 	else:
@@ -368,7 +374,7 @@ func _plan_builtin_decision(board: BattleBoard) -> Dictionary:
 
 	if board.can_hold:
 		var hold_candidate: Dictionary = board.next_piece if board.hold_piece.is_empty() else board.hold_piece
-		if not hold_candidate.is_empty():
+		if not hold_candidate.is_empty() and BattleBoard.check_piece_valid(board.grid, hold_candidate, _compute_spawn_pos(hold_candidate)):
 			var hold_eval := _find_best_placement(board.grid, hold_candidate)
 			if bool(hold_eval["valid"]) and (not bool(best_eval["valid"]) or float(hold_eval["score"]) > float(best_eval["score"]) + _w("hold_bonus_threshold", 12.0)):
 				use_hold = true
@@ -547,14 +553,14 @@ func _count_blocks(g: Array) -> int:
 	return count
 
 
-func _count_playable_elements(g: Array) -> int:
+func _count_playable_elements(g: Array, target: int = 0) -> int:
 	var count := 0
 	for y in range(GameData.GRID_HEIGHT):
 		for x in range(GameData.GRID_WIDTH):
 			var c = g[y][x]
 			if c != null:
 				var e: int = int(c["element"])
-				if e >= GameData.Element.SOLAR and e <= GameData.Element.VERDANT:
+				if e >= GameData.Element.SOLAR and e <= GameData.Element.VERDANT and (target == 0 or e == target):
 					count += 1
 	return count
 
