@@ -1,0 +1,10 @@
+{
+  "type": "script",
+  "agent": "GEMINI_BOT_V10",
+  "model": "nuitka-native-linux-x86_64",
+  "command": [
+    "./gemini_bot_v10"
+  ],
+  "timeout_ms": 250,
+  "notes": "Compiled native Linux x86_64 binary for Prism Shift Tetris V10 (Nuitka 4.4.2, WSL2 Ubuntu 24.04)"
+}

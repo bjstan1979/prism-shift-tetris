@@ -9,6 +9,8 @@ var _pool_idx: int = 0
 var _sounds: Dictionary = {}
 var muted: bool = false
 
+const BGM_OGG_PATH: String = "res://assets/audio/bgm_korobeiniki_prism.ogg"
+
 var _music_player: AudioStreamPlayer
 
 # Korobeiniki (the classic Tetris theme) as a square-wave chiptune loop.
@@ -46,11 +48,11 @@ func _ready() -> void:
 	_sounds["nova"] = _make_chord([523.25, 659.25, 783.99, 1046.5], 0.36, 0.50)
 	_sounds["gameover"] = _make_tone(240.0, 80.0, 0.45, 0.45)
 
-	# Looping chiptune background music
+	# Looping Korobeiniki-inspired Prism Shift background music (44.1kHz stereo OGG, ~70s)
 	_music_player = AudioStreamPlayer.new()
-	_music_player.volume_db = -14.0
+	_music_player.volume_db = -10.0
 	add_child(_music_player)
-	_music_player.stream = _make_bgm()
+	_music_player.stream = _load_bgm()
 	_music_player.play()
 
 
@@ -128,6 +130,16 @@ func _make_chord(freqs: Array, duration: float, amp: float) -> AudioStreamWAV:
 	wav.stereo = false
 	wav.data = bytes
 	return wav
+
+
+func _load_bgm() -> AudioStream:
+	if ResourceLoader.exists(BGM_OGG_PATH):
+		var res = load(BGM_OGG_PATH)
+		if res is AudioStreamOggVorbis:
+			res.loop = true
+			return res
+	var fallback := _make_bgm()
+	return fallback
 
 
 func _make_bgm() -> AudioStreamWAV:
