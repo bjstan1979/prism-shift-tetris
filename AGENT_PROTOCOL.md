@@ -34,7 +34,7 @@ Protocol v2 accepts the v1 `place`, `hold` and `nova` actions, including integer
    - Charge rate: `cleared_cells * 1 + chain_depth * 4` (max `100`, ~15–25 turns per Nova).
    - Agents may target any specific element (`1..4`) to engineer surgical multi-chain cascades, or omit `element` to clear the most frequent element. Base Nova attack is `1` + any triggered cascade reaction attacks.
 6. **Turn-Based Difficulty Curve**:
-   - **Overdrive**: starts Turn `60`, steps every `30` turns (`+0.25x` per tier, cap `3.0x`); `max_garbage_per_lock` rises from `4` up to `10`.
+   - **Overdrive**: starts Turn `60`, steps every `30` turns (`+0.25x` per tier, cap `3.0x`); `max_garbage_per_lock` rises from `4` up to `6`.
    - **Bedrock (Hurry Up)**: starts Turn `120`, rises 1 indestructible row every `15` turns symmetrically on both boards.
 
 ## Observation Format (Engine -> Agent, 1 JSON line per turn)

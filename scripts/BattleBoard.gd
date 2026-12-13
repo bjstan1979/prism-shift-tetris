@@ -19,7 +19,7 @@ const OVERDRIVE_MAX_MULT: float = 3.0
 const BEDROCK_START_TURN: int = 120
 const BEDROCK_INTERVAL_TURN: int = 15
 const BASE_MAX_GARBAGE_PER_LOCK: int = 4
-const CAP_MAX_GARBAGE_PER_LOCK: int = 10
+const CAP_MAX_GARBAGE_PER_LOCK: int = 6
 
 var grid: Array = []
 var active_piece: Dictionary = {}
