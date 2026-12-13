@@ -861,13 +861,6 @@ func _build_duel_report(winner_slug: String = "") -> Dictionary:
 func _dump_duel_report(winner_slug: String = "") -> void:
 	var report := _build_duel_report(winner_slug)
 	last_report = report
-	var exe_dir := OS.get_executable_path().get_base_dir()
-	var external_path := exe_dir.path_join("duel_report.json")
-	var r1 := StrategyIO.export_report_file(report, external_path)
-	if r1["ok"]:
-		print("DUEL_REPORT_WRITTEN ", r1["path"])
-	else:
-		push_warning("Cannot write duel report next to exe: " + str(r1["error"]))
 
 	var archive_path := duel_out_dir + "/duel_round_%d.json" % duel_round
 	var r2 := StrategyIO.export_report_file(report, archive_path)
@@ -878,6 +871,7 @@ func _dump_duel_report(winner_slug: String = "") -> void:
 		push_warning("Cannot write archive report: " + str(r2["error"]))
 
 	if king_mode:
+		var exe_dir := OS.get_executable_path().get_base_dir()
 		var king_path := exe_dir.path_join("king_hill.json")
 		last_king_report = {
 			"mode": "king_of_the_hill",

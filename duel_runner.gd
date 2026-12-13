@@ -92,12 +92,11 @@ func _process(_delta: float) -> bool:
 			return true
 		if not _king_mode:
 			print("DUEL_RUNNER_END winner=", _scene_root.match_status_label.text, " timed_out=false")
-			_copy_report_to_desktop()
 			quit(0)
 			return true
 		_last_king_round = fights
 		print("KING_FIGHT_DONE #", fights, " ", _scene_root.last_king_report.last_report.winner, " wins=", _scene_root.king_wins)
-		_copy_report_to_desktop()
+		_copy_king_report_to_desktop()
 		if _scene_root.king_crowned:
 			var champ: String = _scene_root.king_streak_holder
 			print("KING_CROWNED champion=", champ, " points=", _scene_root.king_wins[champ])
@@ -115,22 +114,14 @@ func _process(_delta: float) -> bool:
 	return false
 
 
-func _copy_report_to_desktop() -> void:
-	# Mirror only the current in-memory result, never a previous run's archive.
+func _copy_king_report_to_desktop() -> void:
+	# Mirror only the current in-memory king leaderboard, never a previous run's archive.
 	var desktop := OS.get_environment("DUEL_DESKTOP")
 	if desktop == "":
 		desktop = "/mnt/c/Users/Administrator/Desktop"
 	if not DirAccess.dir_exists_absolute(desktop):
 		push_warning("Runner: desktop directory unavailable: " + desktop)
 		return
-	var dst := desktop.path_join("duel_report.json")
-	var report: Dictionary = _scene_root.last_king_report.last_report if _king_mode else _scene_root.last_report
-	var result := StrategyIO.export_report_file(report, dst)
-	if result.ok:
-		print("RUNNER_DESKTOP_REPORT ", dst)
-	else:
-		push_warning(result.error)
-	if _king_mode:
-		var king_result := StrategyIO.export_report_file(_scene_root.last_king_report, desktop.path_join("king_hill.json"))
-		if not king_result.ok:
-			push_warning(king_result.error)
+	var king_result := StrategyIO.export_report_file(_scene_root.last_king_report, desktop.path_join("king_hill.json"))
+	if not king_result.ok:
+		push_warning(king_result.error)

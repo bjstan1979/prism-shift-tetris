@@ -77,6 +77,37 @@ func _test_actions_and_reports() -> bool:
 	battle.right_slug = "alpha"
 	battle._king_advance("right")
 	_check(battle.king_crowned and battle.king_wins.alpha == 2 and battle.king_streak == 1, "wins vs streak")
+	var exe_report := OS.get_executable_path().get_base_dir().path_join("duel_report.json")
+	var exe_existed := FileAccess.file_exists(exe_report)
+	var exe_hash_before := FileAccess.get_sha256(exe_report) if exe_existed else ""
+	var report_dir := OS.get_user_data_dir().path_join("arena_regression_reports")
+	var status_label := Label.new()
+	var feed_label := Label.new()
+	status_label.text = "SELECTED WINS"
+	battle.left_board = board
+	battle.right_board = board
+	battle.left_agent = agent
+	battle.right_agent = agent
+	battle.match_status_label = status_label
+	battle.attack_feed_label = feed_label
+	battle.duel_out_dir = report_dir
+	battle.duel_round = 99
+	battle.is_match_over = true
+	battle.is_series_over = true
+	battle.king_mode = false
+	battle._dump_duel_report("left")
+	_check(battle.report_archived and battle.last_report.get("winner_side", "") == "left", "dump keeps archive and in-memory report")
+	var exe_hash_after := FileAccess.get_sha256(exe_report) if FileAccess.file_exists(exe_report) else ""
+	_check(FileAccess.file_exists(exe_report) == exe_existed and exe_hash_after == exe_hash_before, "do not auto-write duel_report.json next to exe")
+	var manual_path := report_dir.path_join("manual_review.json")
+	battle._on_export_review_selected(manual_path)
+	var manual_parsed = JSON.parse_string(FileAccess.get_file_as_string(manual_path))
+	_check(typeof(manual_parsed) == TYPE_DICTIONARY and manual_parsed.get("winner_side", "") == "left", "manual export writes last_report")
+	DirAccess.remove_absolute(report_dir.path_join("duel_round_99.json"))
+	DirAccess.remove_absolute(manual_path)
+	DirAccess.remove_absolute(report_dir)
+	status_label.free()
+	feed_label.free()
 	battle.free()
 	return true
 
